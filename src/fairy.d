@@ -256,6 +256,15 @@ struct Session {
 					// catching here is good for backwards compatibility if new keys are added later
 				}
 			}
+			version(elder) {
+				try {
+					if (!json["elder_support"].isNull) {
+						JSONValue elder_json = json["elder_support"];
+						import elder_support;
+						elder_support.state = deserialize!(elder_support.State)(elder_json);
+					}
+				} catch(Exception e) {}
+			}
 			try {
 				// loading windows by deserializing the entire JSONValue
 				if (!json["windows"].isNull) {
@@ -298,6 +307,10 @@ struct Session {
 		version(elderpt) {
 			import elderpt;
 			json_out["elder"] = serialize(elderpt.state);
+		}
+		version(elder) {
+			import elder_support;
+			json_out["elder_support"] = serialize(elder_support.state);
 		}
 		// windows are easy, because we can directly serialize the array
 		json_out["windows"] = serialize(windows);
@@ -352,7 +365,14 @@ void run(string[] args) {
 			ui.elderpt("stop");
 			assert(elderpt.running == false);
 		}
-	}	
+	}
+	version(elder) {
+		import elder_support, ui;
+		if (elder_support.running) {
+			ui.elder("stop");
+			assert(elder_support.running == false);
+		}
+	}
 	// cause the cmdline.run_console thread to stop
 	//cmdline.close_stdin(); 
 	session.write_to_file();
@@ -538,6 +558,28 @@ version (elderpt) {
 
 }
 
+version (elder) {
+
+	import elder_support;
+	// module destructor analog of elderpt's above - stop elder's own
+	// background thread before the application goes down.
+	@trusted
+	static ~this() {
+		import std.concurrency;
+		if (elder_support.running) {
+			elder_support.tid.send(elder_support.MsgStop());
+			receive((elder_support.MsgAck msg) {});
+		}
+	}
+
+	@trusted
+	void handle_elder_MsgHist1dCreate(MsgHist1dCreate msg) {
+		import item, histogram;
+		fairy.session.add_item(msg.name, cast(Hist1)msg.hist, NameCollisionPolicy.replace);
+	}
+
+}
+
 version(alsa) {
 	// audiodaq waveforms
 	import audiodaq;
@@ -581,6 +623,11 @@ bool iterate(uint timeout_ms) {
 			&handle_elderpt_MsgGate1DCreate,
 			&handle_elderpt_MsgGate2DCreate,
 			&handle_elderpt_MsgPolyGateCreate
+		)) {}
+	}
+	version(elder) {
+		while (receiveTimeout(dur!"msecs"(0),
+			&handle_elder_MsgHist1dCreate
 		)) {}
 	}
 	version(alsa) {

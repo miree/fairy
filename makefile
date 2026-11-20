@@ -27,6 +27,22 @@ fairy: src/*.d src/mbsapi/*.c
 cli-dmd: src/*.d
 	dmd -Isrc -i src/app.d -of=fairy $(LD_FLAGS)
 
+##############################################################################
+# elder-support build (headless console, no GUI backend - see
+# src/elder_support.d's own doc comment). Needs elder itself one level
+# up (this is meant to be built from inside elder's own "fairy"
+# submodule checkout - see elder/.gitmodules).
+##############################################################################
+ELDER_DIR = ..
+
+elder_processor.o: $(ELDER_DIR)/cpp/processor.cpp $(ELDER_DIR)/cpp/processor.hpp
+	g++ -std=c++17 -fPIC -Wall -c $(ELDER_DIR)/cpp/processor.cpp -o elder_processor.o
+
+fairy-elder: src/*.d elder_processor.o
+	dmd -Isrc -I$(ELDER_DIR)/source -J$(ELDER_DIR)/cpp -i src/app.d elder_processor.o \
+		$(ELDER_DIR)/source/elder/parameter_store.d $(ELDER_DIR)/source/elder/event_injector.d \
+		-of=fairy-elder -version=elder -L-lstdc++ -L-ldl $(LD_FLAGS)
+
 ###############################################################################
 ####  targets below are for unittesting
 ###############################################################################

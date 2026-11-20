@@ -1491,7 +1491,92 @@ string elderpt(string command, string config_file = null, string mbs_source = nu
 
 }
 
+//////////////////////////////////////
+// elder user interface - analog of the elderpt one above, see
+// elder_support.d's own doc comment for how/why it's simpler (no
+// separate "source"/"current" subcommands: elder's own `source`
+// statement means the data feed is already named inside the .config
+// file itself, not passed alongside it)
+//////////////////////////////////////
+version (elder) {
 
+@UI_EXPORT("control elder analysis thread",
+	["start restart status config pause continue stop rate",
+	 "elder configuration file (must declare a `source`)"])
+@trusted
+string elder(string command, string config_file = null) {
+	import elder_support;
+	import std.concurrency;
+	if (command == "start") {
+		if (elder_support.running) throw new Exception("elder already running, try \"elder stop\" or \"elder restart\"");
+
+		if (config_file is null) config_file = "analysis.config";
+		elder_support.state.configname = config_file;
+		elder_support.tid = spawn(&run_elder, thisTid, config_file);
+		receive(
+			(MsgAck msg) {elder_support.running = true;},
+			(MsgErr msg) {throw new Exception("elder couldn't start: " ~ msg.reason);}
+		);
+	}
+	if (command == "restart") {
+		if (!elder_support.running) throw new Exception("elder is not running");
+		else { // stop first
+			elder_support.tid.send(MsgStop());
+			receive((MsgAck msg) {});
+			elder_support.running = false;
+			elder_support.paused = false;
+		}
+		elder_support.tid = spawn(&run_elder, thisTid, elder_support.state.configname);
+		receive(
+			(MsgAck msg) {elder_support.running = true;},
+			(MsgErr msg) {throw new Exception("elder couldn't start: " ~ msg.reason);}
+		);
+	}
+	if (command == "status") {
+		if (!elder_support.running) return "stopped";
+		if (elder_support.running && elder_support.paused) return "paused";
+		if (elder_support.done) return "done";
+		return "running";
+	}
+	if (command == "config") {
+		if (config_file !is null) elder_support.state.configname = config_file;
+		return elder_support.state.configname;
+	}
+	if (command == "pause") {
+		if (!elder_support.running) throw new Exception("elder is not running");
+		if (elder_support.paused)   throw new Exception("elder is already paused");
+		elder_support.paused = true;
+		elder_support.tid.send(MsgPause());
+		receive((MsgAck msg) {});
+	}
+	if (command == "continue") {
+		if (!elder_support.running) throw new Exception("elder is not running");
+		if (!elder_support.paused)   throw new Exception("elder is not paused");
+		elder_support.paused = false;
+		elder_support.tid.send(MsgContinue());
+		receive((MsgAck msg) {});
+	}
+	if (command == "stop") {
+		if (!elder_support.running) throw new Exception("elder is not running");
+		elder_support.running = false;
+		elder_support.paused = false;
+		elder_support.tid.send(MsgStop());
+		receive((MsgAck msg) {});
+	}
+	if (command == "rate") {
+		if (!elder_support.running) throw new Exception("elder is not running");
+		elder_support.tid.send(MsgGetRate());
+		double rate_result = 0.0;
+		receive((MsgRate msg) {
+			rate_result = msg.rate;
+		});
+		import std.conv;
+		return rate_result.to!string;
+	}
+	return "";
+}
+
+}
 
 //////////////////////////////////////
 // help command
