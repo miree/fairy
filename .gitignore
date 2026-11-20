@@ -3,6 +3,8 @@ fairy.o
 default.session
 fairy-elder
 fairy-elder.o
+fairy-elder-gtk3
+fairy-elder-gtk3.o
 elder_processor.o
 elder_smoketest.session
 elder_mbstest.session

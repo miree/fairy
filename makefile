@@ -48,7 +48,19 @@ elder-plugins:
 fairy-elder: src/*.d elder_processor.o elder-plugins
 	dmd -Isrc -I$(ELDER_DIR)/source -J$(ELDER_DIR)/cpp -i src/app.d elder_processor.o \
 		$(ELDER_DIR)/source/elder/parameter_store.d $(ELDER_DIR)/source/elder/event_injector.d \
-		-of=fairy-elder -version=elder -L-lstdc++ -L-ldl $(LD_FLAGS)
+		-of=fairy-elder -version=elder -L--export-dynamic -L-lstdc++ -L-ldl $(LD_FLAGS)
+
+# Same as fairy-elder, but with the real GTK3 GUI backend - MUST use
+# $(DC) (ldc), never dmd: the system libgtkd-3.so (pulled in via
+# pkg-config gtkd-3, below) is itself built against LDC's own
+# druntime/phobos (ldd it and see) - a dmd-built binary linking it
+# segfaults immediately on startup from the resulting runtime-ABI
+# mismatch between dmd's and ldc's separate D runtimes, not anything
+# to do with elder or elder_support.d itself.
+fairy-elder-gtk3: src/*.d elder_processor.o elder-plugins
+	$(DC) -Isrc -I$(ELDER_DIR)/source -J$(ELDER_DIR)/cpp -i src/app.d elder_processor.o \
+		$(ELDER_DIR)/source/elder/parameter_store.d $(ELDER_DIR)/source/elder/event_injector.d \
+		-of=fairy-elder-gtk3 --d-version=gtk3 --d-version=elder -L--export-dynamic -L-lstdc++ -L-ldl $(LD_FLAGS) $(CFLAGS)
 
 ###############################################################################
 ####  targets below are for unittesting
