@@ -275,7 +275,7 @@ immutable string[] defaultLibrarySearchPaths = ["../plugins/mbs", "../plugins/ex
 void run_elder(Tid main_thread_tid, string config_filename)
 {
 	import elder.dsl.loader : loadConfigFile;
-	import elder.engine : Engine;
+	import elder.engine : Engine, EngineError;
 	import elder.viz_connector : VizConnector, registerVizConnector, unregisterVizConnector;
 	import std.datetime.stopwatch;
 	import std.stdio : stderr;
@@ -306,6 +306,21 @@ void run_elder(Tid main_thread_tid, string config_filename)
 	{
 		auto file = loadConfigFile(config_filename);
 		engine = new Engine(file, defaultLibrarySearchPaths);
+	}
+	catch (EngineError e)
+	{
+		// loadConfigFile() already formats LexError/ParseError/ResolverError
+		// as "file:line[:col]: message" itself (see loader.d's ConfigLoadError) -
+		// EngineError doesn't carry a file (Engine never sees config_filename),
+		// only a line (see engine.d's own doc comment on it), so that
+		// prefix is added here instead, the one place that has both.
+		import std.format : format;
+		string msg = e.line >= 0
+			? format("%s:%d: %s", config_filename, e.line, e.msg)
+			: format("%s: %s", config_filename, e.msg);
+		stderr.writeln("elder: ", msg);
+		main_thread.send(MsgErr(msg));
+		return;
 	}
 	catch (Exception e)
 	{
