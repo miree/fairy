@@ -158,7 +158,7 @@ extern(C) int elderCondition1dCreate(const char* name, int histHandle, double in
 //! elder.engine's own fillHistogramsAndSyncConditions() calls this
 //! once per processor pass and writes the result into the owning
 //! processor's own condition storage if it changed.
-extern(C) void elderCondition1dGetBounds(int handle, double* outLeft, double* outRight)
+extern(C) void elderCondition1dGetBounds(int handle, double* outLeft, double* outRight) @nogc
 {
 	if (handle < 0 || handle >= elder_conditions_1D.length)
 		return;
@@ -190,7 +190,7 @@ extern(C) int elderCondition2dCreate(const char* name, int histHandle,
 	return handle;
 }
 
-extern(C) void elderCondition2dGetBounds(int handle, double* outLeft, double* outRight, double* outBottom, double* outTop)
+extern(C) void elderCondition2dGetBounds(int handle, double* outLeft, double* outRight, double* outBottom, double* outTop) @nogc
 {
 	if (handle < 0 || handle >= elder_conditions_2D.length)
 		return;
