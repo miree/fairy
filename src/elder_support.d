@@ -102,6 +102,18 @@ extern(C) void elderHist1dFill(int handle, double value) @nogc
 		elder_histograms_1D[handle].fill(value, 1.0, false);
 }
 
+//! elder.growable_hist1d's own auto-ranging calls this only when the
+//! range itself just changed (a new value landed outside the current
+//! bins, requiring a doubling - see its own doc comment) - NOT every
+//! event, so this doesn't need @nogc the way elderHist1dFill does.
+//! `bins` is elder's own already-rebinned copy; this just adopts it.
+extern(C) void elderHist1dSetBins(int handle, int nbins, double left, double right, const double* bins)
+{
+	if (handle < 0 || handle >= elder_histograms_1D.length)
+		return;
+	elder_histograms_1D[handle].setBins(bins[0 .. nbins].dup, left, right);
+}
+
 // --- the 2D-histogram quarter ---
 
 Hist2[] elder_histograms_2D;
@@ -289,6 +301,7 @@ void run_elder(Tid main_thread_tid, string config_filename)
 	VizConnector connector;
 	connector.hist1dCreate = &elderHist1dCreate;
 	connector.hist1dFill = &elderHist1dFill;
+	connector.hist1dSetBins = &elderHist1dSetBins;
 	connector.hist2dCreate = &elderHist2dCreate;
 	connector.hist2dFill = &elderHist2dFill;
 	connector.condition1dCreate = &elderCondition1dCreate;

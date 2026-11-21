@@ -273,7 +273,24 @@ public:
 				import std.algorithm;
 				swap(data.bins, backbuffer);
 			}
-		} 
+		}
+	}
+
+	// Wholesale replace of bins/left/right - elder's own auto-ranging
+	// (elder.growable_hist1d.GrowableHist1D) calls this on an actual
+	// range expansion, after it has already rebinned its own copy of
+	// the data (the same "merge adjacent bin pairs, zero the newly
+	// grown half" in-place reshuffle this very fill(expand=true) does
+	// below - just done by elder itself now, once, so every viz tool
+	// gets expanding histograms "for free" rather than reimplementing
+	// this same buffering/expansion logic). An ordinary fill() still
+	// goes through the normal per-event path below; this is only for
+	// the rare "the range itself just changed" moment.
+	void setBins(double[] bins, double left, double right) {
+		data.bins = bins;
+		data.left = left;
+		data.right = right;
+		++item_version;
 	}
 
 	override ulong getVersion() {
