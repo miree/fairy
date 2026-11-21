@@ -16,11 +16,11 @@
 
 // elder's own analog of elderpt.d (see that module for the original it's
 // modeled after). Implements the whole of elder.viz_connector.VizConnector
-// - 1D/2D histograms and Window1D/Window2D conditions - same shape
-// throughout: create on the background thread, message the result
-// over to the main thread (which owns the actual Hist1/Hist2/
-// Gate1D/Gate2D item and its GUI representation), fill/read-back
-// directly from the background thread with no locking (same
+// - 1D/2D histograms and Window1D/Window2D/Polygon2D conditions - same
+// shape throughout: create on the background thread, message the
+// result over to the main thread (which owns the actual Hist1/Hist2/
+// Gate1D/Gate2D/PolyGate item and its GUI representation), fill/read-
+// back directly from the background thread with no locking (same
 // unsynchronized-write design elderpt.d's own
 // hist1d_fill/hist2d_fill/cond1d_get/cond2d_get already use - see the
 // project discussion for why that's intentional, not an oversight).
@@ -170,9 +170,8 @@ extern(C) void elderCondition1dGetBounds(int handle, double* outLeft, double* ou
 // above, using Gate2D (its own xmin/xmax/ymin/ymax - elder's own
 // left/right/bottom/top map onto those directly) instead of Gate1D.
 // This is the same num_points==4 case elderpt.d's own real
-// cond2d_create()/cond2d_get() handle (num_points>4, a polygon, isn't
-// a thing elder's own Window2D condition needs - Polygon2D isn't
-// wired up in the Engine at all yet). ---
+// cond2d_create()/cond2d_get() handle; num_points>4 (a polygon) is
+// the Polygon2D quarter further below instead. ---
 
 Gate2D[] elder_conditions_2D;
 struct MsgCondition2DCreate {
@@ -199,6 +198,62 @@ extern(C) void elderCondition2dGetBounds(int handle, double* outLeft, double* ou
 	*outRight = elder_conditions_2D[handle].data.xmax;
 	*outBottom = elder_conditions_2D[handle].data.ymin;
 	*outTop = elder_conditions_2D[handle].data.ymax;
+}
+
+// --- the Polygon2D-condition quarter - uses PolyGate (its own
+// variable-length data.points, a double[2][]) instead of a fixed-size
+// Gate. This is the num_points>4 case elderpt.d's own real
+// cond2d_create()/cond2d_get() handle (there, the SAME pair of
+// functions dispatches on num_points; elder.viz_connector instead
+// gives Polygon2D its own dedicated pair, since it's a genuinely
+// different shape - variable count - not just a bigger fixed one).
+//
+// The vertex COUNT, not just each vertex's own position, can change
+// from fairy's own real GUI: PolyGate.add_or_remove_point() (gate.d)
+// lets the user insert a vertex (double-click a highlighted edge) or
+// remove one (minimum 3 enforced) interactively, not just drag
+// existing ones. elderConditionPolygonPointCount() always reports
+// PolyGate's own CURRENT length, so elder.engine's own
+// fillHistogramsAndSyncConditions() picks up a grow or a shrink
+// exactly like a position-only edit - see that function's own doc
+// comment in engine.d for how it resizes the owning processor's own
+// condition storage to match before writing the new positions.
+
+PolyGate[] elder_conditions_polygon;
+struct MsgConditionPolygonCreate {
+	string name;
+	shared PolyGate gate;
+}
+
+extern(C) int elderConditionPolygonCreate(const char* name, int histHandle, int numPoints, const double* points)
+{
+	import std.conv : to;
+	int handle = cast(int) elder_conditions_polygon.length;
+	string itemname = name.to!string;
+	double[2][] initialPoints;
+	foreach (i; 0 .. numPoints)
+		initialPoints ~= [points[2 * i], points[2 * i + 1]];
+	elder_conditions_polygon ~= new PolyGate(initialPoints);
+	main_thread.send(MsgConditionPolygonCreate(itemname, cast(shared PolyGate) elder_conditions_polygon[handle]));
+	return handle;
+}
+
+extern(C) int elderConditionPolygonPointCount(int handle)
+{
+	if (handle < 0 || handle >= elder_conditions_polygon.length)
+		return -1;
+	return cast(int) elder_conditions_polygon[handle].data.points.length;
+}
+
+extern(C) void elderConditionPolygonGetBounds(int handle, double* outPoints)
+{
+	if (handle < 0 || handle >= elder_conditions_polygon.length)
+		return;
+	foreach (i, p; elder_conditions_polygon[handle].data.points)
+	{
+		outPoints[2 * i] = p[0];
+		outPoints[2 * i + 1] = p[1];
+	}
 }
 
 struct MsgPause {}
@@ -240,6 +295,9 @@ void run_elder(Tid main_thread_tid, string config_filename)
 	connector.condition1dGetBounds = &elderCondition1dGetBounds;
 	connector.condition2dCreate = &elderCondition2dCreate;
 	connector.condition2dGetBounds = &elderCondition2dGetBounds;
+	connector.conditionPolygonCreate = &elderConditionPolygonCreate;
+	connector.conditionPolygonPointCount = &elderConditionPolygonPointCount;
+	connector.conditionPolygonGetBounds = &elderConditionPolygonGetBounds;
 	registerVizConnector(connector);
 	scope(exit) unregisterVizConnector();
 
@@ -374,4 +432,44 @@ unittest
 
 	elderCondition2dGetBounds(9999, &left2d, &right2d, &bottom2d, &top2d);
 	assert(left2d == 3.0 && right2d == 7.0 && bottom2d == 4.0 && top2d == 6.0); // untouched
+
+	// same again for the Polygon2D quarter - PolyGate's own
+	// data.points (a variable-length double[2][]) instead of a fixed
+	// handful of doubles, including the grow/shrink round trip fairy's
+	// own real PolyGate.add_or_remove_point() lets a user do
+	// interactively (see elderConditionPolygonCreate()'s own doc
+	// comment in this module for why that needs its own dedicated
+	// "ask the count, then fill a buffer that size" pair, not a fixed
+	// 4-double signature like the Window2D one above).
+	double[] triangle = [0.0, 0.0, 0.0, 1.0, 1.0, 0.0];
+	int condPoly = elderConditionPolygonCreate("polygate1\0".ptr, h2d, 3, triangle.ptr);
+	auto createdPoly = receiveOnly!MsgConditionPolygonCreate();
+	assert(createdPoly.name == "polygate1");
+	auto polyGate = cast(PolyGate) createdPoly.gate;
+	assert(polyGate.data.points == [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0]]);
+
+	assert(elderConditionPolygonPointCount(condPoly) == 3);
+	double[6] outTriangle;
+	elderConditionPolygonGetBounds(condPoly, outTriangle.ptr);
+	assert(outTriangle == [0.0, 0.0, 0.0, 1.0, 1.0, 0.0]);
+
+	// simulate the user inserting a vertex via the real GUI (PolyGate's
+	// own add_or_remove_point()) - grow from 3 to 4 points
+	polyGate.data.points = [[0.0, 0.0], [0.0, 10.0], [10.0, 10.0], [10.0, 0.0]];
+	assert(elderConditionPolygonPointCount(condPoly) == 4, "expected the point count to reflect the grow immediately");
+	double[8] outSquare;
+	elderConditionPolygonGetBounds(condPoly, outSquare.ptr);
+	assert(outSquare == [0.0, 0.0, 0.0, 10.0, 10.0, 10.0, 10.0, 0.0]);
+
+	// simulate removing a vertex - shrink back to 3
+	polyGate.data.points = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0]];
+	assert(elderConditionPolygonPointCount(condPoly) == 3, "expected the point count to reflect the shrink immediately");
+	double[6] outTriangleAgain;
+	elderConditionPolygonGetBounds(condPoly, outTriangleAgain.ptr);
+	assert(outTriangleAgain == [0.0, 0.0, 0.0, 1.0, 1.0, 0.0]);
+
+	// an out-of-range handle must be a no-op (point count: -1,
+	// "unknown" - matching VizConnector.conditionPolygonPointCount's
+	// own documented sentinel), not a crash
+	assert(elderConditionPolygonPointCount(9999) == -1);
 }
