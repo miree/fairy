@@ -44,7 +44,7 @@ elder_processor.o: $(ELDER_DIR)/cpp/processor.cpp $(ELDER_DIR)/cpp/processor.hpp
 # gitignored build artifacts in elder itself, so a fresh clone (or a
 # `make clean` there) always needs this.
 elder-plugins:
-	$(MAKE) -C $(ELDER_DIR) plugins/example/libelderexample.so plugins/mbs/libeldermbs.so plugins/example_d/libelderexample_d.so
+	$(MAKE) -C $(ELDER_DIR) plugins/example/libelderexample.so plugins/mbs/libeldermbs.so plugins/example_d/libelderexample_d.so plugins/std/libelderstd.so
 
 fairy-elder: src/*.d elder_processor.o elder-plugins
 	dmd -Isrc -I$(ELDER_DIR)/source -J$(ELDER_DIR)/cpp -i src/app.d elder_processor.o \

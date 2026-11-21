@@ -179,7 +179,7 @@ struct MsgRate { double rate; }
 // up. Not configurable from the UI yet (see this module's own doc
 // comment on scope) - edit here, or pass your own list if you call
 // run_elder() directly, if your layout differs.
-immutable string[] defaultLibrarySearchPaths = ["../plugins/mbs", "../plugins/example", "../plugins/example_d", "."];
+immutable string[] defaultLibrarySearchPaths = ["../plugins/mbs", "../plugins/example", "../plugins/example_d", "../plugins/std", "."];
 
 void run_elder(Tid main_thread_tid, string config_filename)
 {
