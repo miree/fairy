@@ -15,11 +15,14 @@
 //    along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 // elder's own analog of elderpt.d (see that module for the original it's
-// modeled after). A first cut, deliberately scoped to 1D histograms only
-// (elder.viz_connector also supports 2D histograms and Window1D
-// conditions - left out here, not because the boundary can't do it, but
-// because this is meant to get elder usable from fairy quickly; adding
-// them later is the same shape as hist1dCreate/hist1dFill below).
+// modeled after). Implements the whole of elder.viz_connector.VizConnector
+// - 1D/2D histograms and Window1D conditions - same shape throughout:
+// create on the background thread, message the result over to the main
+// thread (which owns the actual Hist1/Hist2/Gate1D item and its GUI
+// representation), fill/read-back directly from the background thread
+// with no locking (same unsynchronized-write design elderpt.d's own
+// hist1d_fill/hist2d_fill/cond1d_get already use - see the project
+// discussion for why that's intentional, not an oversight).
 //
 // Three things simpler here than in elderpt.d, all consequences of how
 // elder itself is built, not arbitrary omissions:
@@ -69,7 +72,7 @@ struct State {
 State state;
 Tid tid;
 
-// --- the 1D-histogram half of elder.viz_connector.VizConnector ---
+// --- the 1D-histogram quarter of elder.viz_connector.VizConnector ---
 
 import histogram;
 
@@ -96,6 +99,70 @@ extern(C) void elderHist1dFill(int handle, double value)
 {
 	if (handle >= 0 && handle < elder_histograms_1D.length)
 		elder_histograms_1D[handle].fill(value, 1.0, false);
+}
+
+// --- the 2D-histogram quarter ---
+
+Hist2[] elder_histograms_2D;
+int elder_histograms_2D_count;
+struct MsgHist2dCreate {
+	string name;
+	shared Hist2 hist;
+}
+
+extern(C) int elderHist2dCreate(const char* name, int n_bins_x, double left_x, double right_x,
+	int n_bins_y, double left_y, double right_y)
+{
+	import std.conv : to;
+	int handle = elder_histograms_2D_count++;
+	string itemname = name.to!string;
+	if (elder_histograms_2D.length <= handle)
+		elder_histograms_2D.length = handle + 1;
+	// elder.viz_connector's hist2dCreate gives only ONE combined name
+	// (elder.engine's own "proc1/label1:proc2/label2" convention) -
+	// no separate per-axis label, unlike elderpt's own interface, so
+	// the combined name stands in for both axis labels too.
+	elder_histograms_2D[handle] = new Hist2(n_bins_x, n_bins_y, left_x, right_x, itemname, left_y, right_y, itemname);
+	main_thread.send(MsgHist2dCreate(itemname, cast(shared Hist2) elder_histograms_2D[handle]));
+	return handle;
+}
+
+extern(C) void elderHist2dFill(int handle, double x, double y)
+{
+	if (handle >= 0 && handle < elder_histograms_2D.length)
+		elder_histograms_2D[handle].fill(x, y, 1.0, false);
+}
+
+// --- the Window1D-condition quarter ---
+
+import gate;
+
+Gate1D[] elder_conditions_1D;
+struct MsgCondition1DCreate {
+	string name;
+	shared Gate1D gate;
+}
+
+extern(C) int elderCondition1dCreate(const char* name, int histHandle, double initialLeft, double initialRight)
+{
+	import std.conv : to;
+	int handle = cast(int) elder_conditions_1D.length;
+	string itemname = name.to!string;
+	elder_conditions_1D ~= new Gate1D(initialLeft, initialRight, 0); // direction 0 = x-direction, same as elderpt.d's own cond1d_create()
+	main_thread.send(MsgCondition1DCreate(itemname, cast(shared Gate1D) elder_conditions_1D[handle]));
+	return handle;
+}
+
+//! Reads back whatever the user may have just dragged in the GUI -
+//! elder.engine's own fillHistogramsAndSyncConditions() calls this
+//! once per processor pass and writes the result into the owning
+//! processor's own condition storage if it changed.
+extern(C) void elderCondition1dGetBounds(int handle, double* outLeft, double* outRight)
+{
+	if (handle < 0 || handle >= elder_conditions_1D.length)
+		return;
+	*outLeft = elder_conditions_1D[handle].data.min;
+	*outRight = elder_conditions_1D[handle].data.max;
 }
 
 struct MsgPause {}
@@ -131,6 +198,10 @@ void run_elder(Tid main_thread_tid, string config_filename)
 	VizConnector connector;
 	connector.hist1dCreate = &elderHist1dCreate;
 	connector.hist1dFill = &elderHist1dFill;
+	connector.hist2dCreate = &elderHist2dCreate;
+	connector.hist2dFill = &elderHist2dFill;
+	connector.condition1dCreate = &elderCondition1dCreate;
+	connector.condition1dGetBounds = &elderCondition1dGetBounds;
 	registerVizConnector(connector);
 	scope(exit) unregisterVizConnector();
 
@@ -202,4 +273,48 @@ void run_elder(Tid main_thread_tid, string config_filename)
 
 	engine.shutdown();
 	main_thread.send(MsgAck());
+}
+
+unittest
+{
+	// Exercises the 2D-histogram and Window1D-condition quarters of
+	// VizConnector directly (bypassing elder.engine/the .config parser
+	// entirely) - no real plugin, no real Engine needed, just the
+	// create/fill/get-bounds functions themselves, called the same way
+	// elder.engine would call them through the registered VizConnector.
+	import std.concurrency;
+	main_thread = thisTid;
+
+	int h2d = elderHist2dCreate("test2d\0".ptr, 5, -10.0, 10.0, 5, -20.0, 20.0);
+	assert(h2d >= 0);
+	auto created2d = receiveOnly!MsgHist2dCreate();
+	assert(created2d.name == "test2d");
+	auto hist2d = cast(Hist2) created2d.hist;
+	auto snapshot = hist2d.get_data(); // Hist2.data is private - get_data() is the public accessor
+	assert(snapshot.bins_x == 5 && snapshot.bins_y == 5);
+	assert(snapshot.left == -10.0 && snapshot.right == 10.0);
+	assert(snapshot.bottom == -20.0 && snapshot.top == 20.0);
+
+	elderHist2dFill(h2d, 0.0, 0.0); // dead center - must land in the middle bin of both axes
+	assert(hist2d.get_data().bins[2 * 5 + 2] == 1.0);
+
+	int cond = elderCondition1dCreate("gate1\0".ptr, h2d, 1.0, 9.0);
+	auto createdCond = receiveOnly!MsgCondition1DCreate();
+	assert(createdCond.name == "gate1");
+	auto gate = cast(Gate1D) createdCond.gate;
+	assert(gate.data.min == 1.0 && gate.data.max == 9.0);
+
+	// simulate the user dragging the gate's edges in the GUI, then
+	// check elderCondition1dGetBounds() (what elder.engine's own
+	// fillHistogramsAndSyncConditions() calls every processor pass)
+	// reads the NEW values back, not the ones it was created with
+	gate.data.min = 2.0;
+	gate.data.max = 8.0;
+	double left, right;
+	elderCondition1dGetBounds(cond, &left, &right);
+	assert(left == 2.0 && right == 8.0);
+
+	// an out-of-range handle must be a no-op, not a crash
+	elderCondition1dGetBounds(9999, &left, &right);
+	assert(left == 2.0 && right == 8.0); // untouched
 }

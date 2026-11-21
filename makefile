@@ -80,5 +80,11 @@ test-graphics:
 test-expression:
 	dmd -g -cov -Isrc -i -unittest -main -run src/expression.d    && tail -n 1 src-expression.lst
 
+test-elder-support: elder_processor.o
+	dmd -Isrc -I$(ELDER_DIR)/source -J$(ELDER_DIR)/cpp -unittest -main -i src/elder_support.d \
+		$(ELDER_DIR)/source/elder/parameter_store.d $(ELDER_DIR)/source/elder/event_injector.d \
+		elder_processor.o -L-lstdc++ -of=/tmp/elder_support_unittest
+	/tmp/elder_support_unittest
+
 clean:
 	rm -f fairy *.o src/*.i *.lst
