@@ -38,12 +38,13 @@ ELDER_DIR = ..
 elder_processor.o: $(ELDER_DIR)/cpp/processor.cpp $(ELDER_DIR)/cpp/processor.hpp
 	g++ -std=c++17 -fPIC -Wall -c $(ELDER_DIR)/cpp/processor.cpp -o elder_processor.o
 
-# test_elder.config/test_elder_mbs.config both need these at runtime
-# (elder.library_loader's findLibraryFile(), via defaultLibrarySearchPaths
-# in elder_support.d) - they're gitignored build artifacts in elder
-# itself, so a fresh clone (or a `make clean` there) always needs this.
+# test_elder.config/test_elder_mbs.config/test_random_no_source.config
+# all need these at runtime (elder.library_loader's findLibraryFile(),
+# via defaultLibrarySearchPaths in elder_support.d) - they're
+# gitignored build artifacts in elder itself, so a fresh clone (or a
+# `make clean` there) always needs this.
 elder-plugins:
-	$(MAKE) -C $(ELDER_DIR) plugins/example/libelderexample.so plugins/mbs/libeldermbs.so
+	$(MAKE) -C $(ELDER_DIR) plugins/example/libelderexample.so plugins/mbs/libeldermbs.so plugins/example_d/libelderexample_d.so
 
 fairy-elder: src/*.d elder_processor.o elder-plugins
 	dmd -Isrc -I$(ELDER_DIR)/source -J$(ELDER_DIR)/cpp -i src/app.d elder_processor.o \

@@ -41,6 +41,17 @@
 //     run() - exactly so an interactive host like this one can check
 //     for pause/stop/rate messages between rounds, the same place
 //     run_elderpt() checks its own messages once per event.
+//
+// run_elder() below drives a `source`-declaring config exactly that
+// way. A config with NO `source` is driven differently, not refused:
+// elder.engine's own contract for that case is "the host pushes
+// external input, then calls clearAll()+step() itself" - this host
+// has no external input to push, so it just calls clearAll()+step()
+// with nothing pushed, forever, until stopped. That's exactly right
+// for a self-sufficient processor needing no raw data at all (e.g.
+// plugins/example_d's RandomNumberGenerator) - every ordinary
+// processor's wires/process() already runs inside step() regardless
+// of whether anything was pushed that tick.
 module elder_support;
 @trusted:
 
@@ -101,7 +112,7 @@ struct MsgRate { double rate; }
 // up. Not configurable from the UI yet (see this module's own doc
 // comment on scope) - edit here, or pass your own list if you call
 // run_elder() directly, if your layout differs.
-immutable string[] defaultLibrarySearchPaths = ["../plugins/mbs", "../plugins/example", "."];
+immutable string[] defaultLibrarySearchPaths = ["../plugins/mbs", "../plugins/example", "../plugins/example_d", "."];
 
 void run_elder(Tid main_thread_tid, string config_filename)
 {
@@ -135,12 +146,6 @@ void run_elder(Tid main_thread_tid, string config_filename)
 		main_thread.send(MsgErr(e.msg));
 		return;
 	}
-	if (!engine.hasSources())
-	{
-		stderr.writeln("elder: '", config_filename, "' declares no `source` - nothing to drive it with");
-		main_thread.send(MsgErr("config declares no `source`"));
-		return;
-	}
 
 	main_thread.send(MsgAck()); // main thread is waiting for this to see if everything started up properly
 
@@ -164,11 +169,26 @@ void run_elder(Tid main_thread_tid, string config_filename)
 		{
 			--i; // don't count idle rounds into the "rate" number
 		}
-		else
+		else if (engine.hasSources())
 		{
 			done = !engine.runOnce();
 			if (done)
 				--i; // the round that found "no more events" isn't a real event either
+		}
+		else
+		{
+			// No `source` declared - elder.engine's own doc comment on
+			// hasSources() says a config like this was always meant to
+			// be driven by the host calling clearAll()+step() itself,
+			// pushing external input before each step(); this host
+			// has no external input to push, so it just ticks the
+			// ordinary processor graph forever instead - exactly right
+			// for a self-sufficient processor that needs no raw data
+			// at all (e.g. plugins/example_d's RandomNumberGenerator),
+			// and harmless (if pointless) for a config with nothing to
+			// tick. Never sets `done` - runs until explicitly stopped.
+			engine.clearAll();
+			engine.step();
 		}
 		receiveTimeout((paused || done) ? 100.msecs : Duration.zero,
 			(MsgPause    msg) { paused = true;  main_thread.send(MsgAck()); },
