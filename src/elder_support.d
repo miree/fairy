@@ -16,13 +16,14 @@
 
 // elder's own analog of elderpt.d (see that module for the original it's
 // modeled after). Implements the whole of elder.viz_connector.VizConnector
-// - 1D/2D histograms and Window1D conditions - same shape throughout:
-// create on the background thread, message the result over to the main
-// thread (which owns the actual Hist1/Hist2/Gate1D item and its GUI
-// representation), fill/read-back directly from the background thread
-// with no locking (same unsynchronized-write design elderpt.d's own
-// hist1d_fill/hist2d_fill/cond1d_get already use - see the project
-// discussion for why that's intentional, not an oversight).
+// - 1D/2D histograms and Window1D/Window2D conditions - same shape
+// throughout: create on the background thread, message the result
+// over to the main thread (which owns the actual Hist1/Hist2/
+// Gate1D/Gate2D item and its GUI representation), fill/read-back
+// directly from the background thread with no locking (same
+// unsynchronized-write design elderpt.d's own
+// hist1d_fill/hist2d_fill/cond1d_get/cond2d_get already use - see the
+// project discussion for why that's intentional, not an oversight).
 //
 // Three things simpler here than in elderpt.d, all consequences of how
 // elder itself is built, not arbitrary omissions:
@@ -165,6 +166,41 @@ extern(C) void elderCondition1dGetBounds(int handle, double* outLeft, double* ou
 	*outRight = elder_conditions_1D[handle].data.max;
 }
 
+// --- the Window2D-condition quarter - same shape as the 1D pair
+// above, using Gate2D (its own xmin/xmax/ymin/ymax - elder's own
+// left/right/bottom/top map onto those directly) instead of Gate1D.
+// This is the same num_points==4 case elderpt.d's own real
+// cond2d_create()/cond2d_get() handle (num_points>4, a polygon, isn't
+// a thing elder's own Window2D condition needs - Polygon2D isn't
+// wired up in the Engine at all yet). ---
+
+Gate2D[] elder_conditions_2D;
+struct MsgCondition2DCreate {
+	string name;
+	shared Gate2D gate;
+}
+
+extern(C) int elderCondition2dCreate(const char* name, int histHandle,
+	double initialLeft, double initialRight, double initialBottom, double initialTop)
+{
+	import std.conv : to;
+	int handle = cast(int) elder_conditions_2D.length;
+	string itemname = name.to!string;
+	elder_conditions_2D ~= new Gate2D(initialLeft, initialRight, initialBottom, initialTop);
+	main_thread.send(MsgCondition2DCreate(itemname, cast(shared Gate2D) elder_conditions_2D[handle]));
+	return handle;
+}
+
+extern(C) void elderCondition2dGetBounds(int handle, double* outLeft, double* outRight, double* outBottom, double* outTop)
+{
+	if (handle < 0 || handle >= elder_conditions_2D.length)
+		return;
+	*outLeft = elder_conditions_2D[handle].data.xmin;
+	*outRight = elder_conditions_2D[handle].data.xmax;
+	*outBottom = elder_conditions_2D[handle].data.ymin;
+	*outTop = elder_conditions_2D[handle].data.ymax;
+}
+
 struct MsgPause {}
 struct MsgContinue {}
 struct MsgStop {}
@@ -202,6 +238,8 @@ void run_elder(Tid main_thread_tid, string config_filename)
 	connector.hist2dFill = &elderHist2dFill;
 	connector.condition1dCreate = &elderCondition1dCreate;
 	connector.condition1dGetBounds = &elderCondition1dGetBounds;
+	connector.condition2dCreate = &elderCondition2dCreate;
+	connector.condition2dGetBounds = &elderCondition2dGetBounds;
 	registerVizConnector(connector);
 	scope(exit) unregisterVizConnector();
 
@@ -317,4 +355,23 @@ unittest
 	// an out-of-range handle must be a no-op, not a crash
 	elderCondition1dGetBounds(9999, &left, &right);
 	assert(left == 2.0 && right == 8.0); // untouched
+
+	// same again for the Window2D quarter - Gate2D's own xmin/xmax/
+	// ymin/ymax map onto elder's own left/right/bottom/top directly
+	int cond2d = elderCondition2dCreate("gate2d1\0".ptr, h2d, 1.0, 9.0, 2.0, 8.0);
+	auto createdCond2d = receiveOnly!MsgCondition2DCreate();
+	assert(createdCond2d.name == "gate2d1");
+	auto gate2d = cast(Gate2D) createdCond2d.gate;
+	assert(gate2d.data.xmin == 1.0 && gate2d.data.xmax == 9.0 && gate2d.data.ymin == 2.0 && gate2d.data.ymax == 8.0);
+
+	gate2d.data.xmin = 3.0;
+	gate2d.data.xmax = 7.0;
+	gate2d.data.ymin = 4.0;
+	gate2d.data.ymax = 6.0;
+	double left2d, right2d, bottom2d, top2d;
+	elderCondition2dGetBounds(cond2d, &left2d, &right2d, &bottom2d, &top2d);
+	assert(left2d == 3.0 && right2d == 7.0 && bottom2d == 4.0 && top2d == 6.0);
+
+	elderCondition2dGetBounds(9999, &left2d, &right2d, &bottom2d, &top2d);
+	assert(left2d == 3.0 && right2d == 7.0 && bottom2d == 4.0 && top2d == 6.0); // untouched
 }
