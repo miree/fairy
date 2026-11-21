@@ -203,7 +203,7 @@ public:
 		export_hist1_to_file(data.bins, data.left, data.right, filename, rebin);
 	}
 
-	void fill(double position, double value = 1.0, bool expand = false) {
+	void fill(double position, double value = 1.0, bool expand = false) @nogc {
 		++item_version;
 		import std.math;
 		long idx = cast(long)floor(1.0*data.bins.length*(position - data.left)/(data.right-data.left));
@@ -934,7 +934,7 @@ public:
 		export_hist2_to_file(data.bins, data.bins_x, data.bins_y, filename);
 	}
 
-	void fill(double position_x, double position_y, double value = 1.0, bool expand = false) {
+	void fill(double position_x, double position_y, double value = 1.0, bool expand = false) @nogc {
 		++item_version;
 		import std.math;
 		long idx_x = cast(long)floor(1.0*data.bins_x*(position_x - data.left)  /(data.right - data.left  ));

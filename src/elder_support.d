@@ -96,7 +96,7 @@ extern(C) int elderHist1dCreate(const char *name, int n_bins, double left, doubl
 	return handle;
 }
 
-extern(C) void elderHist1dFill(int handle, double value)
+extern(C) void elderHist1dFill(int handle, double value) @nogc
 {
 	if (handle >= 0 && handle < elder_histograms_1D.length)
 		elder_histograms_1D[handle].fill(value, 1.0, false);
@@ -128,7 +128,7 @@ extern(C) int elderHist2dCreate(const char* name, int n_bins_x, double left_x, d
 	return handle;
 }
 
-extern(C) void elderHist2dFill(int handle, double x, double y)
+extern(C) void elderHist2dFill(int handle, double x, double y) @nogc
 {
 	if (handle >= 0 && handle < elder_histograms_2D.length)
 		elder_histograms_2D[handle].fill(x, y, 1.0, false);
