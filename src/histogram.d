@@ -1078,7 +1078,20 @@ public:
 		}
 	}
 
-	override Visualizer create_visualizer(BackendInterface backend, Visualizer old = null) 
+	// Wholesale replace of bins/range - same idea as Hist1.setBins(),
+	// for elder's own per-axis auto-ranging (elder.growable_hist2d):
+	// called only on an actual expansion of either (or both) axes,
+	// never on an ordinary fill.
+	void setBins(double[] bins, double leftX, double rightX, double leftY, double rightY) {
+		data.bins = bins;
+		data.left = leftX;
+		data.right = rightX;
+		data.bottom = leftY;
+		data.top = rightY;
+		++item_version;
+	}
+
+	override Visualizer create_visualizer(BackendInterface backend, Visualizer old = null)
 	{
 		return new Hist2Visualizer(old, item_version, backend, data.bins, 
 								   data.bins_x, data.bins_y,  

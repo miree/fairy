@@ -135,7 +135,13 @@ extern(C) int elderHist2dCreate(const char* name, int n_bins_x, double left_x, d
 	// (elder.engine's own "proc1/label1:proc2/label2" convention) -
 	// no separate per-axis label, unlike elderpt's own interface, so
 	// the combined name stands in for both axis labels too.
-	elder_histograms_2D[handle] = new Hist2(n_bins_x, n_bins_y, left_x, right_x, itemname, left_y, right_y, itemname);
+	//
+	// `initial: 0.0` - matching elderHist1dCreate's own zero=true -
+	// so an elder-created Hist2's bins start real numbers, never
+	// Hist2's own NaN sentinel default; elder.growable_hist2d's own
+	// bins_ array is always zero-based too, so this keeps both sides
+	// consistent from the very first fill, not just after a setBins().
+	elder_histograms_2D[handle] = new Hist2(n_bins_x, n_bins_y, left_x, right_x, itemname, left_y, right_y, itemname, 0.0);
 	main_thread.send(MsgHist2dCreate(itemname, cast(shared Hist2) elder_histograms_2D[handle]));
 	return handle;
 }
@@ -144,6 +150,19 @@ extern(C) void elderHist2dFill(int handle, double x, double y) @nogc
 {
 	if (handle >= 0 && handle < elder_histograms_2D.length)
 		elder_histograms_2D[handle].fill(x, y, 1.0, false);
+}
+
+//! elder.growable_hist2d's own auto-ranging calls this only when
+//! either axis's range just changed - NOT every event, so this
+//! doesn't need @nogc the way elderHist2dFill does. `bins` is
+//! elder's own already-rebinned copy (row-major, y*nbinsX+x); this
+//! just adopts it.
+extern(C) void elderHist2dSetBins(int handle, int nbinsX, double leftX, double rightX,
+	int nbinsY, double leftY, double rightY, const double* bins)
+{
+	if (handle < 0 || handle >= elder_histograms_2D.length)
+		return;
+	elder_histograms_2D[handle].setBins(bins[0 .. nbinsX * nbinsY].dup, leftX, rightX, leftY, rightY);
 }
 
 // --- the Window1D-condition quarter ---
@@ -304,6 +323,7 @@ void run_elder(Tid main_thread_tid, string config_filename)
 	connector.hist1dSetBins = &elderHist1dSetBins;
 	connector.hist2dCreate = &elderHist2dCreate;
 	connector.hist2dFill = &elderHist2dFill;
+	connector.hist2dSetBins = &elderHist2dSetBins;
 	connector.condition1dCreate = &elderCondition1dCreate;
 	connector.condition1dGetBounds = &elderCondition1dGetBounds;
 	connector.condition2dCreate = &elderCondition2dCreate;
