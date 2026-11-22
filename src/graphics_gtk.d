@@ -191,6 +191,11 @@ class GtkGui : Gui {
 					// uncomment this to create the elderpt window on gui startup if it was open before... but doesnt work yet
 					if (elderpt.state.winopen) {  new SingleWindow!ElderPtWindow(application); }
 				}
+				version(elder) {
+					import elder_support;
+					// same as elderpt's own block just above - see its own comment
+					if (elder_support.state.winopen) { new SingleWindow!ElderWindow(application); }
+				}
 			}
 		);
 		application.addOnShutdown(
@@ -211,6 +216,20 @@ class GtkGui : Gui {
 						gdk_window.getFrameExtents(rectangle);
 						elderpt.state.winpos_x = rectangle.x;
 						elderpt.state.winpos_y = rectangle.y;
+					}
+				}
+				// save elder window - same as elderpt's own block just above
+				version(elder) {
+					import elder_support;
+					if (elder_support.state.winopen) {
+						import gdk.Window;
+						import gdk.Rectangle;
+						import gdk.c.types;
+						GdkRectangle rectangle;
+						auto gdk_window = SingleWindow!ElderWindow.window.getWindow();
+						gdk_window.getFrameExtents(rectangle);
+						elder_support.state.winpos_x = rectangle.x;
+						elder_support.state.winpos_y = rectangle.y;
 					}
 				}
 			}
@@ -367,6 +386,7 @@ private:
 				version(gtk4) { PopoverMenu menu_popover; }
 		Button open_soundscope;
 		Button open_elderpt;
+		Button open_elder;
 		Label  header_title;
 	Paned workspace;
 		Box item_view_box; // holds item_view's filter bar above item_view_scrolled_window
@@ -1010,6 +1030,11 @@ public:
 			open_elderpt = new Button("Elderpt");
 			open_elderpt.addOnClicked((Button button) { new SingleWindow!ElderPtWindow(application); } );
 			header_bar.packStart(open_elderpt);
+		}
+		version(elder) {
+			open_elder = new Button("Elder");
+			open_elder.addOnClicked((Button button) { new SingleWindow!ElderWindow(application); } );
+			header_bar.packStart(open_elder);
 		}
 
 		show_keyboard_shortcuts = new SimpleAction("show_keyboard_shortcuts", null);
@@ -4671,3 +4696,414 @@ class ElderPtWindow : ApplicationWindow
 
 }
 
+
+// elder's own GUI control window - a close copy of ElderPtWindow just
+// above (elder_support.d's own module doc comment on the two, now
+// three, ways a config's data can arrive): same file chooser + MBS
+// source picker + start/pause/stop controls, calling into ui.elder()
+// instead of ui.elderpt() and elder_support's own Msg types instead of
+// elderpt's. GTK3 only, same as ElderPtWindow itself (that one's own
+// "nothing yet for gtk4" branch, below, is ported unchanged - GTK4
+// supporting the elderpt window was never finished either, so there's
+// no gap being introduced here that wasn't already there).
+version(elder) {
+
+class ElderWindow : ApplicationWindow
+{
+
+	version(gtk3) {
+		import gtk.RadioButton;
+		import gtk.FileChooserButton;
+		alias CheckOrRadioButton = RadioButton;
+		alias CheckOrToggleButton = ToggleButton;
+	} else {
+		import gtk.CheckButton;
+		import gtk.FileChooserDialog;
+		alias CheckOrRadioButton = CheckButton;
+		alias CheckOrToggleButton = CheckButton;
+		alias FileChooserButton = FileChooserDialog;
+	}
+
+	import gtk.Box;
+	import gtk.Button;
+	import gtk.Label;
+	import gtk.Separator;
+	import gtk.Entry;
+	import gtk.ToggleButton;
+	import gtk.Button;
+	import std.stdio;
+	import glib.Timeout;
+
+	import elder_support;
+
+	Button        _start_acquisition_button;
+	Button        _pause_acquisition_button;
+	Button        _stop_acquisition_button;
+	Label         _status_label;
+	Label 		  _rate_label;
+	Timeout       _rate_timeout;
+	Timeout       _status_update_timeout;
+	import gtk.EventControllerKey;
+	EventControllerKey close_quit_key_controller;
+	FileChooserButton _elder_config_file_chooser_button;
+	string _elder_toplevel_config_file;
+
+	Entry           _mbs_source;
+	Button          _mbs_source_select_button;
+	string[]        _mbs_source_files;
+
+	this(Application application) {
+		import ui;
+
+		super(application);
+		setDefaultSize( 100, 100 );
+		elder_support.state.winopen = true;
+		version(gtk3) {
+			move(elder_support.state.winpos_x, elder_support.state.winpos_y);
+			addOnKeyPress(delegate bool(GdkEventKey* e, Widget w) {
+				return handle_close_quit_key(e.keyval, (e.state & GdkModifierType.CONTROL_MASK) != 0, this);
+			});
+		}
+		version(gtk4) {
+			close_quit_key_controller = new EventControllerKey();
+			close_quit_key_controller.addOnKeyPressed(delegate bool(uint keyval, uint keycode, GdkModifierType mod, EventControllerKey c) {
+				return handle_close_quit_key(keyval, (mod & GdkModifierType.CONTROL_MASK) != 0, this);
+			});
+			this.addController(close_quit_key_controller);
+		}
+
+		auto box = new Box(GtkOrientation.VERTICAL,0);
+
+		auto elder_config_file_box = new Box(GtkOrientation.HORIZONTAL,0);
+		elder_config_file_box.append(new Label(" Elder toplevel config file: "));
+		version(gtk3) {
+			_elder_config_file_chooser_button = new FileChooserButton("choose file", FileChooserAction.OPEN);
+			_elder_config_file_chooser_button.addOnFileSet((button) {
+				auto filenamelist = button.getFilenames();
+				if (filenamelist !is null) {
+					string[]  filenames = filenamelist.toArray!string;
+					if (filenames !is null && filenames.length > 0) {
+						import ui;
+						ui.elder("config",filenames[0]);
+					}
+				} else {
+					_elder_toplevel_config_file = null;
+				}
+				import std.stdio;
+				writeln("config file chosen\'", _elder_toplevel_config_file,"\'");
+			});
+			elder_config_file_box.append(_elder_config_file_chooser_button);
+			box.append(elder_config_file_box);
+
+			// Only meaningful when fairy itself supplies the raw data
+			// (elder_support.d's own module doc comment, "mbsSources
+			// given" bullet) - a self-contained config (its own
+			// `source` statement) needs none of this; leaving it
+			// empty here drives that path instead (ui.elder()'s own
+			// doc comment: "omit to drive a self-contained
+			// `source`-declaring config").
+			auto mbs_source_box = new Box(GtkOrientation.HORIZONTAL,0);
+			mbs_source_box.append(new Label(" MBS Source: "));
+			_mbs_source = new Entry;
+			mbs_source_box.append(_mbs_source);
+			_mbs_source_select_button = new Button("Choose file", (widget) {
+				import gtk.FileChooserDialog, gtk.Dialog, gtk.FileFilter;
+				auto dialog = new FileChooserDialog("choose MBS source files", /*parent_window=*/this, FileChooserAction.OPEN);
+					auto lmd_fiter = new FileFilter;
+					     lmd_fiter.addPattern("*.lmd");
+					     lmd_fiter.setName("*.lmd");
+					     lmd_fiter.addPattern("*.lmd.gz");
+					     lmd_fiter.setName("*.lmd.gz");
+					dialog.addFilter(lmd_fiter);
+					dialog.setSelectMultiple(true);
+					dialog.addOnResponse((int response, Dialog dialog) {
+						if (response == ResponseType.OK) {
+							import std.algorithm, std.path, std.file, std.string, std.stdio;
+							auto cwd = getcwd().fixWindowsPaths();
+							auto filenames = (cast(FileChooserDialog)dialog).getFilenames().toArray!string.map!(a=>a.fixWindowsPaths().chompPrefix(cwd~"/"));
+							string sources;
+							import elder_support;
+							elder_support.state.sourcename.length = 0;
+							foreach(filename; filenames) {
+								sources ~= filename ~ " ";
+							}
+							import ui;
+							ui.elder("source",null,null,sources.strip().split(' '));
+							_mbs_source.setText(sources.strip());
+						}
+						if (response == ResponseType.CANCEL || response == ResponseType.OK) dialog.close();
+					});
+				dialog.show();
+
+			});
+			mbs_source_box.append(_mbs_source_select_button);
+			box.append(mbs_source_box);
+			auto control_box = new Box(GtkOrientation.HORIZONTAL,0);
+			_status_label = new Label(" Stopped ");
+			try {
+				auto status = ui.elder("status");
+				if (status == "stopped") _status_label.setLabel(" Stopped ");
+				if (status == "running") {
+					string active_source = ui.elder("current");
+					_status_label.setLabel(" Running      " ~ active_source);
+				}
+				if (status == "done")    _status_label.setLabel(" Done ");
+				if (status == "paused")  _status_label.setLabel(" Paused ");
+			} catch(Exception e) {}
+			_rate_label = new Label(" Rate(evt/s) = 0");
+			control_box.append(new Label(" Acquisition Control: "));
+			_start_acquisition_button = new Button("start",
+				delegate(Button button) {
+					import ui;
+					try {
+						import std.stdio;
+						import std.string;
+						string config_filename = strip(_elder_config_file_chooser_button.getFilename);
+						string[] sources = _mbs_source.getText().strip.split;
+						string source;
+						string[] more_sources;
+						if (sources.length > 0) {
+							source = sources[0];
+							more_sources = sources[1..$];
+						}
+						import std.path;
+						auto status = ui.elder("status");
+						if (status == "stopped") {
+							ui.elder("start", relativePath(config_filename), source, more_sources);
+						} else if (status == "running" || status == "paused" || status == "done") {
+							ui.elder("restart", relativePath(config_filename), source, more_sources);
+						}
+						string active_source = ui.elder("current");
+						_status_label.setLabel(" Running      " ~ active_source);
+						_start_acquisition_button.setLabel(" restart ");
+						_pause_acquisition_button.setLabel(" pause ");
+						_pause_acquisition_button.setSensitive(true);
+						_stop_acquisition_button.setSensitive(true);
+						_mbs_source.setSensitive(false);
+						_mbs_source_select_button.setSensitive(false);
+						_elder_config_file_chooser_button.setSensitive(false);
+					}
+					catch(Exception e) { import std.stdio; writeln("start button error: ", e.msg); }
+				});
+			_pause_acquisition_button = new Button("pause", delegate(Button button) {
+					try {
+						auto status = ui.elder("status");
+						if (status == "paused") {
+							ui.elder("continue");
+							_status_label.setLabel(" Running ");
+							string active_source = ui.elder("current");
+							_status_label.setLabel(" Running      " ~ active_source);
+							_pause_acquisition_button.setLabel(" pause ");
+						}
+						if (status == "running") {
+							ui.elder("pause");
+							_status_label.setLabel(" Paused ");
+							_pause_acquisition_button.setLabel(" continue ");
+						}
+					}
+					catch(Exception e) {}
+				});
+			try {
+				auto status = ui.elder("status");
+				if (status == "stopped") _pause_acquisition_button.setLabel(" pause ");
+				if (status == "running") _pause_acquisition_button.setLabel(" pause ");
+				if (status == "paused")  _pause_acquisition_button.setLabel(" continue ");
+			} catch(Exception e) {}
+
+			_stop_acquisition_button = new Button("stop", delegate(Button button) {
+					import ui;
+					try {
+						ui.elder("stop");
+						_status_label.setLabel(" Stopped ");
+						_pause_acquisition_button.setLabel(" pause ");
+						_start_acquisition_button.setLabel(" start ");
+						_stop_acquisition_button.setSensitive(false);
+						_pause_acquisition_button.setSensitive(false);
+						_mbs_source.setSensitive(true);
+						_mbs_source_select_button.setSensitive(true);
+						_elder_config_file_chooser_button.setSensitive(true);
+
+					}
+					catch(Exception e) {}
+				});
+
+			try {
+				import ui;
+				auto status = ui.elder("status");
+				if (status == "stopped") {
+					_stop_acquisition_button.setSensitive(false);
+					_pause_acquisition_button.setSensitive(false);
+					_mbs_source.setSensitive(true);
+					_mbs_source_select_button.setSensitive(true);
+					_elder_config_file_chooser_button.setSensitive(true);
+				}
+				if (status == "running") {
+					_stop_acquisition_button.setSensitive(true);
+					_pause_acquisition_button.setSensitive(true);
+					_mbs_source.setSensitive(false);
+					_mbs_source_select_button.setSensitive(false);
+					_elder_config_file_chooser_button.setSensitive(false);
+				}
+				if (status == "done") {
+					_stop_acquisition_button.setSensitive(true);
+					_pause_acquisition_button.setSensitive(false);
+					_mbs_source.setSensitive(false);
+					_mbs_source_select_button.setSensitive(false);
+					_elder_config_file_chooser_button.setSensitive(false);
+				}
+				if (status == "paused") {
+					_stop_acquisition_button.setSensitive(true);
+					_pause_acquisition_button.setSensitive(false);
+					_mbs_source.setSensitive(false);
+					_mbs_source_select_button.setSensitive(false);
+					_elder_config_file_chooser_button.setSensitive(false);
+				}
+			} catch (Exception e) {}
+			control_box.append(_start_acquisition_button);
+			control_box.append(_pause_acquisition_button);
+			control_box.append(_stop_acquisition_button);
+			box.append(control_box);
+			box.append(new Separator(GtkOrientation.HORIZONTAL));
+
+			auto status_box = new Box(GtkOrientation.HORIZONTAL,0);
+			status_box.append(_status_label);
+			box.append(status_box);
+
+			auto rate_box = new Box(GtkOrientation.HORIZONTAL,0);
+			rate_box.append(_rate_label);
+			box.append(rate_box);
+			import gtk.Widget;
+			addOnHide(delegate(Widget widget){
+				elder_support.state.winopen = false;
+				writeln("exit onHide callback");
+			});
+			add(box);
+
+			string previous_sources;
+			int current_source_request_in_flight = 0;
+			string active_source;
+			bool check_and_update_status(bool result) {
+				string status = ui.elder("status"); // check frequently if the status was changed from console user interface
+				if (status == "running") {
+					// don't use ui.elder("current") because it may block
+					import elder_support;
+					import std.concurrency;
+					if (elder_support.running && (current_source_request_in_flight == 0)) {
+						elder_support.tid.send(MsgGetCurrentSource());
+						++current_source_request_in_flight;
+					}
+					if (current_source_request_in_flight > 0) {
+						import std.datetime;
+						if (receiveTimeout(0.msecs, (MsgCurrentSource msg) {active_source = msg.name.dup;})) // receiveTimeout returns false if timeout was hit
+						{
+							import std.conv;
+							--current_source_request_in_flight;
+						}
+					}
+					if (active_source !is null) _status_label.setLabel(" Running      " ~ active_source);
+					else                        _status_label.setLabel(" Running ");
+					_pause_acquisition_button.setLabel(" pause ");
+					_start_acquisition_button.setLabel(" restart ");
+					_stop_acquisition_button.setSensitive(true);
+					_pause_acquisition_button.setSensitive(true);
+					_mbs_source.setSensitive(false);
+					_mbs_source_select_button.setSensitive(false);
+					_elder_config_file_chooser_button.setSensitive(false);
+				}
+				if (status == "done") {
+					_status_label.setLabel(" Done ");
+					_pause_acquisition_button.setLabel(" pause ");
+					_start_acquisition_button.setLabel(" restart ");
+					_stop_acquisition_button.setSensitive(true);
+					_pause_acquisition_button.setSensitive(false);
+					_mbs_source.setSensitive(false);
+					_mbs_source_select_button.setSensitive(false);
+					_elder_config_file_chooser_button.setSensitive(false);
+				}
+				if (status == "paused") {
+					_status_label.setLabel(" Paused ");
+					_pause_acquisition_button.setLabel(" continue ");
+					_stop_acquisition_button.setSensitive(true);
+					_pause_acquisition_button.setSensitive(true);
+					_mbs_source.setSensitive(false);
+					_mbs_source_select_button.setSensitive(false);
+					_elder_config_file_chooser_button.setSensitive(false);
+				}
+				if (status == "stopped") {
+					if (current_source_request_in_flight > 0) {
+						import std.concurrency;
+						receive((MsgCurrentSource msg) {});
+						current_source_request_in_flight--;
+					}
+
+					_status_label.setLabel(" Stopped ");
+					_pause_acquisition_button.setLabel(" pause ");
+					_start_acquisition_button.setLabel(" start ");
+					_stop_acquisition_button.setSensitive(false);
+					_pause_acquisition_button.setSensitive(false);
+					_mbs_source.setSensitive(true);
+					_mbs_source_select_button.setSensitive(true);
+					_elder_config_file_chooser_button.setSensitive(true);
+				}
+				import std.path;
+				string configfile = absolutePath(ui.elder("config"));
+				import std.stdio;
+				if (_elder_config_file_chooser_button.getFilename != configfile) {
+					_elder_config_file_chooser_button.setFilename(configfile);
+				}
+				import std.array;
+				string sources = ui.elder("source");
+				if (sources !is null && sources != previous_sources) {
+					_mbs_source.setText(sources);
+					previous_sources = sources;
+				}
+				return result;
+			}
+			_status_update_timeout = new Timeout(1000, delegate bool() {
+				try {
+					return check_and_update_status(true);
+				} catch (Exception e) {
+				}
+				return true;
+			});
+			// only once immedeately
+			new Timeout(10, delegate bool() {
+				try {
+					return check_and_update_status(false);
+				} catch (Exception e) {
+				}
+				return false;
+			});
+
+			int rate_request_in_flight = 0;
+			_rate_timeout = new Timeout(100, delegate bool() {
+				import elder_support;
+				import std.concurrency;
+				if (elder_support.running && (rate_request_in_flight == 0)) {
+					elder_support.tid.send(MsgGetRate());
+					++rate_request_in_flight;
+				}
+				if (rate_request_in_flight > 0) {
+					double rate_result = 0.0;
+					import std.datetime;
+					if (receiveTimeout(0.msecs, (MsgRate msg) {rate_result = msg.rate;})) // receiveTimeout returns false if timeout was hit
+					{
+						import std.conv;
+						_rate_label.setLabel(" Rate(evt/s) = " ~ rate_result.to!string);
+						--rate_request_in_flight;
+					}
+				}
+				if (!elder_support.running) {
+					_rate_label.setLabel(" Rate(evt/s) = 0");
+				}
+				return true;
+			});
+
+			showAll();
+		} else {
+			// nothing yet for gtk4 - same as ElderPtWindow's own doc comment
+		}
+	}
+}
+
+}

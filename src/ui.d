@@ -103,6 +103,13 @@ string session_close() {
 			assert(elderpt.running == false);
 		}
 	}
+	version(elder) {
+		import elder_support;
+		if (elder_support.running) {
+			ui.elder("stop");
+			assert(elder_support.running == false);
+		}
+	}
 
 	import std.stdio;
 	//writeln("before closing: ", fairy.session.windows);
@@ -1492,27 +1499,39 @@ string elderpt(string command, string config_file = null, string mbs_source = nu
 }
 
 //////////////////////////////////////
-// elder user interface - analog of the elderpt one above, see
-// elder_support.d's own doc comment for how/why it's simpler (no
-// separate "source"/"current" subcommands: elder's own `source`
-// statement means the data feed is already named inside the .config
-// file itself, not passed alongside it)
+// elder user interface - analog of the elderpt one above.
+// "source"/"current" (and the same mbs_source/more_sources params)
+// were originally left out here - elder's own `source` statement
+// means a config CAN name its own data feed inside the .config file
+// itself - but fairy can also feed MBS data into elder directly, via
+// injectEvent(), exactly the role fairy plays for elderpt (see
+// elder_support.d's own module doc comment, and run_elder()'s own
+// `mbsSources` parameter) - quick iteration against a GUI/console-
+// chosen file without touching the .config at all. Omitting
+// mbs_source drives a self-contained `source`-declaring config
+// instead, same as before.
 //////////////////////////////////////
 version (elder) {
 
 @UI_EXPORT("control elder analysis thread",
-	["start restart status config pause continue stop rate",
-	 "elder configuration file (must declare a `source`)"])
+	["start restart status config source current pause continue stop rate",
+	 "elder configuration file",
+	 "mbs source: eg. file:run001.lmd or stream:x86l-xyz - omit to drive a self-contained `source`-declaring config instead",
+	 "additional mbs source files, tried in sequence once the first is exhausted"])
 @trusted
-string elder(string command, string config_file = null) {
+string elder(string command, string config_file = null, string mbs_source = null, string[] more_sources = null) {
 	import elder_support;
 	import std.concurrency;
+	string[] sources;
+	if (mbs_source !is null && mbs_source != "") sources ~= mbs_source;
+	if (more_sources !is null) sources ~= more_sources;
 	if (command == "start") {
 		if (elder_support.running) throw new Exception("elder already running, try \"elder stop\" or \"elder restart\"");
 
 		if (config_file is null) config_file = "analysis.config";
 		elder_support.state.configname = config_file;
-		elder_support.tid = spawn(&run_elder, thisTid, config_file);
+		elder_support.state.sourcename = sources.dup;
+		elder_support.tid = spawn(&run_elder, thisTid, config_file, sources.idup);
 		receive(
 			(MsgAck msg) {elder_support.running = true;},
 			(MsgErr msg) {throw new Exception("elder couldn't start: " ~ msg.reason);}
@@ -1526,7 +1545,7 @@ string elder(string command, string config_file = null) {
 			elder_support.running = false;
 			elder_support.paused = false;
 		}
-		elder_support.tid = spawn(&run_elder, thisTid, elder_support.state.configname);
+		elder_support.tid = spawn(&run_elder, thisTid, elder_support.state.configname, elder_support.state.sourcename.idup);
 		receive(
 			(MsgAck msg) {elder_support.running = true;},
 			(MsgErr msg) {throw new Exception("elder couldn't start: " ~ msg.reason);}
@@ -1541,6 +1560,21 @@ string elder(string command, string config_file = null) {
 	if (command == "config") {
 		if (config_file !is null) elder_support.state.configname = config_file;
 		return elder_support.state.configname;
+	}
+	if (command == "source") {
+		import std.array;
+		if (mbs_source !is null) elder_support.state.sourcename = [mbs_source];
+		if (more_sources !is null) elder_support.state.sourcename ~= more_sources;
+		return elder_support.state.sourcename.join(' ');
+	}
+	if (command == "current") {
+		if (!elder_support.running) throw new Exception("elder is not running");
+		elder_support.tid.send(MsgGetCurrentSource());
+		string name;
+		receive((MsgCurrentSource msg) {
+			name = msg.name.dup;
+		});
+		return name;
 	}
 	if (command == "pause") {
 		if (!elder_support.running) throw new Exception("elder is not running");

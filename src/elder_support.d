@@ -25,7 +25,7 @@
 // hist1d_fill/hist2d_fill/cond1d_get/cond2d_get already use - see the
 // project discussion for why that's intentional, not an oversight).
 //
-// Three things simpler here than in elderpt.d, all consequences of how
+// Two things simpler here than in elderpt.d, both consequences of how
 // elder itself is built, not arbitrary omissions:
 //   - elder is a D library, not a separate C++ shared object - this
 //     module just imports elder.engine/elder.viz_connector/
@@ -36,30 +36,46 @@
 //     extern(C) struct of function pointers the Engine is handed
 //     directly, registered once - no separate "interface create/
 //     destroy" handle pair like elder_pt_interface_create()/_destroy().
-//   - elder's own `source` statement means the .config file carries its
-//     own data feed (e.g. a real MBSSource, same MBS listmode/stream
-//     data elderpt.d's run_elderpt() reads itself, below) - so this
-//     module never touches MbsAPI at all. Driving the analysis is just
-//     Engine.runOnce() in a loop; elder.engine's own doc comment on
-//     runOnce() explains why that's a separate public method from
-//     run() - exactly so an interactive host like this one can check
-//     for pause/stop/rate messages between rounds, the same place
-//     run_elderpt() checks its own messages once per event.
 //
-// run_elder() below drives a `source`-declaring config exactly that
-// way. A config with NO `source` is driven differently, not refused:
-// elder.engine's own contract for that case is "the host pushes
-// external input, then calls clearAll()+step() itself" - this host
-// has no external input to push, so it just calls clearAll()+step()
-// with nothing pushed, forever, until stopped. That's exactly right
-// for a self-sufficient processor needing no raw data at all (e.g.
-// plugins/example_d's RandomNumberGenerator) - every ordinary
-// processor's wires/process() already runs inside step() regardless
-// of whether anything was pushed that tick.
+// run_elder() below drives a config THREE different ways, picked per
+// run (not mutually exclusive by any enforced rule - the caller just
+// decides what makes sense for a given config):
+//   - `mbsSources` given (non-empty): fairy itself opens and reads the
+//     named MBS listmode file(s)/stream, exactly like elderpt.d's own
+//     run_elderpt() does (same MbsAPI calls, same open_elder_mbs_source()
+//     helper below, ported line-for-line), and hands each MBS event's
+//     own subevents to the Engine via injectEvent() - elder's own
+//     equivalent of elderpt's "a Source, or any process(), can inject
+//     an event" primitive (elder.engine's own doc comment), here used
+//     from OUTSIDE the Engine entirely, the same role a Source plugin
+//     would otherwise play. This is the one fairy is actually FOR -
+//     quick iteration against a GUI-chosen file/stream without
+//     touching the .config at all; see this module's own
+//     parseMbsSubevents() doc comment for the one deliberate
+//     simplification relative to elderpt.d's own version.
+//   - no `mbsSources`, but the config declares its own `source`
+//     statement: driven by Engine.runOnce() in a loop - elder.engine's
+//     own doc comment on runOnce() explains why that's a separate
+//     public method from run(), exactly so an interactive host like
+//     this one can check for pause/stop/rate messages between rounds,
+//     the same place run_elderpt() checks its own messages once per
+//     event. This is elder_specs.md's own "self-contained config" idea
+//     - meant for archiving a complete, reproducible analysis, or for
+//     a machine with none of fairy's own source-picking infrastructure
+//     at all - a real alternative to the above, not a fallback for it.
+//   - neither: elder.engine's own contract for a config with no
+//     `source` at all is "the host pushes external input, then calls
+//     clearAll()+step() itself" - this host has no external input to
+//     push in that case either, so it just calls clearAll()+step()
+//     with nothing pushed, forever, until stopped. That's exactly
+//     right for a self-sufficient processor needing no raw data at all
+//     (e.g. plugins/example_d's RandomNumberGenerator).
 module elder_support;
 @trusted:
 
 import std.concurrency;
+import mbsapi_import;
+import elder.processor : RawSubevent;
 Tid main_thread;
 
 bool running = false;
@@ -69,6 +85,10 @@ __gshared bool done = false; // only written by this thread, but may be read by 
 import serializeJSON;
 struct State {
 	@SERIALIZE string configname = "analysis.config";
+	@SERIALIZE string[] sourcename = [];
+	@SERIALIZE bool winopen;
+	@SERIALIZE int winpos_x;
+	@SERIALIZE int winpos_y;
 }
 State state;
 Tid tid;
@@ -311,6 +331,147 @@ struct MsgAck {}
 struct MsgErr { string reason; }
 struct MsgGetRate {}
 struct MsgRate { double rate; }
+struct MsgGetCurrentSource {}
+struct MsgCurrentSource { string name; }
+
+// --- fairy-supplied MBS data: ported from elderpt.d's own real
+// run_elderpt(), reusing the exact same MbsAPI calls (mbsapi_import,
+// fairy's own existing ImportC binding - see this module's own doc
+// comment) and the exact same open_mbs_source() helper almost
+// unchanged (only its name, and dropping one genuinely dead local
+// (elderpt.d's own `zipped` flag is written but never read anywhere
+// in that function either) - everything else, including the MBS
+// source-type-prefix dispatch and the ".lmd.gz" transparent-gunzip-
+// to-/tmp dance, is copied as-is: it's real, working logic this
+// module has no reason to redo from scratch. ---
+
+//! Opens one MBS source descriptor (a bare filename, a ".lmd"/".lmd.gz"
+//! name, or a "kind:name" pair - "file"/"stream"/"trans"/"event"/
+//! "revserv") into `mbs`, returning the (possibly gunzip-staged, as
+//! `/tmp/current.lmd`) name actually opened, or null on failure -
+//! elderpt.d's own real open_mbs_source(), unchanged in behavior.
+//! `activeSource` (what the GUI's own "Running <name>"/MsgCurrentSource
+//! reports) is set to the ORIGINAL name the user chose, even for a
+//! gunzipped file (not the "/tmp/current.lmd" staging name).
+private string openElderMbsSource(s_evt_channel* mbs, string mbsSource, ref string activeSource)
+{
+	enum GETEVT_FILE    = 1;
+	enum GETEVT_STREAM  = 2;
+	enum GETEVT_TRANS   = 3;
+	enum GETEVT_EVENT   = 4;
+	enum GETEVT_REVSERV = 5;
+	enum GETEVT_SUCCESS = 0;
+
+	if (mbsSource is null || mbsSource.length == 0)
+		return null;
+
+	import std.stdio, std.algorithm, std.array, std.string;
+	writeln("mbs_source: ", mbsSource);
+	int source_type = GETEVT_STREAM; // stream server is the default
+	if (mbsSource.canFind(':')) {
+		auto parts = mbsSource.split(':');
+		if (parts[0] == "file")         source_type = GETEVT_FILE;
+		else if (parts[0] == "stream")  source_type = GETEVT_STREAM;
+		else if (parts[0] == "trans")   source_type = GETEVT_TRANS;
+		else if (parts[0] == "event")   source_type = GETEVT_EVENT;
+		else if (parts[0] == "revserv") source_type = GETEVT_REVSERV;
+		else throw new Exception("unknown source type: " ~ parts[0] ~ ".  Possible source types are: file stream trans event revserv");
+		mbsSource = parts[1];
+		activeSource = mbsSource;
+	} else if (mbsSource.endsWith(".lmd")) {
+		source_type = GETEVT_FILE;
+		activeSource = mbsSource;
+	} else if (mbsSource.endsWith(".lmd.gz")) {
+		writeln("zipped lmd file");
+		activeSource = mbsSource;
+		import std.process;
+		auto command = "gunzip -k -c " ~ mbsSource ~ " > /tmp/current.lmd";
+		writeln("unzip command: ", command);
+		auto unzip = pipeShell(command);
+		wait(unzip.pid);
+		mbsSource = "/tmp/current.lmd";
+		writeln("source name ", mbsSource);
+		source_type = GETEVT_FILE;
+	}
+
+	char* file_header;
+	if (f_evt_get_open(source_type, cast(char*) mbsSource.dup.toStringz, mbs, &file_header, 1, 0) != GETEVT_SUCCESS) {
+		writeln("failed to open file '", mbsSource, "'");
+		activeSource = null;
+		return null;
+	}
+	writeln("opening file ", mbsSource);
+	return mbsSource;
+}
+
+//! Walks one raw MBS event's own subevent-header chain - the same
+//! walk elderpt.d's own run_elderpt() does inline (the "-2)/2" steps
+//! throughout are MBS's own historical 16-bit-"word" to 32-bit-
+//! longword conversion, copied verbatim, not re-derived), pulled out
+//! into its own function so it can be unit-tested against a synthetic
+//! buffer, with no real MbsAPI/file I/O involved. `eventWords` is the
+//! WHOLE event buffer including its own 4-word sMbsEventHeader at the
+//! front (the caller slices it to exactly `(header.iWords-2)/2` words
+//! first, matching elderpt.d's own `event_size` bound) - the first
+//! subevent header starts at word index 4, same as there.
+//!
+//! The one deliberate difference from elderpt.d's own version: each
+//! RawSubevent's `subeventId` is the RAW, UNDECOMPOSED
+//! sMbsSubeventHeader.iSubeventID (procid in the low 16 bits, subcrate
+//! in the next byte, control in the high byte - that header's own doc
+//! comment) - elderpt.d instead splits this into three separate
+//! fields and compares only procid against each crate's own, a
+//! comparison baked into elderpt's own C++ core. Elder's own
+//! `subevent_mask` (elder.dsl.ast's own SubeventMaskStmt doc comment)
+//! lets a .config pick out whichever bits actually matter for
+//! routing - typically `subevent_mask 0x0000ffff;` to match on procid
+//! only, reproducing elderpt's own behavior - so there's nothing to
+//! decompose here at all; the whole word is handed over unchanged.
+void parseMbsSubevents(const(uint)[] eventWords, ref RawSubevent[] out_)
+{
+	out_.length = 0;
+	int eventSize = cast(int) eventWords.length;
+	int index = 4; // the first subevent header starts after the 4-word event header
+	while (index < eventSize) {
+		auto subeventHeader = cast(const(sMbsSubeventHeader)*)(&eventWords[index]);
+		int subeventLength = (subeventHeader.iWords - 2) / 2 + 3;
+		int dataLength = subeventLength - 3;
+		out_ ~= RawSubevent(subeventHeader.iSubeventID, &eventWords[index + 3], dataLength);
+		index += subeventLength;
+	}
+}
+
+unittest
+{
+	// A synthetic 2-subevent MBS event: a 4-word event header (content
+	// irrelevant - parseMbsSubevents() never reads it, only skips past
+	// it, same as elderpt.d's own index=4 start) followed by two
+	// subevent headers with their own payload words. Numbers chosen to
+	// match the real MBS convention exactly (iWords = 2*payloadWords+2),
+	// same arithmetic the real sMbsSubeventHeader.iWords values satisfy.
+	uint[] eventWords = [
+		0, 0, 0, 0,          // event header (4 words, unread)
+		6, 0x1234, 0xABCD_1234, 111, 222,  // subevent 0: iWords=6 -> 2 payload words
+		4, 0,      0x0000_ABCD, 999,       // subevent 1: iWords=4 -> 1 payload word
+	];
+	RawSubevent[] subevents;
+	parseMbsSubevents(eventWords, subevents);
+
+	assert(subevents.length == 2);
+	assert(subevents[0].subeventId == 0xABCD_1234);
+	assert(subevents[0].length == 2);
+	assert(subevents[0].data[0] == 111 && subevents[0].data[1] == 222);
+
+	assert(subevents[1].subeventId == 0x0000_ABCD);
+	assert(subevents[1].length == 1);
+	assert(subevents[1].data[0] == 999);
+
+	// called again on a different buffer: `out_` must be cleared, not
+	// appended to (the caller reuses the same array every event)
+	uint[] oneSubevent = [0, 0, 0, 0, 4, 0, 0x42, 7];
+	parseMbsSubevents(oneSubevent, subevents);
+	assert(subevents.length == 1 && subevents[0].subeventId == 0x42 && subevents[0].data[0] == 7);
+}
 
 // Where to look for elder's own plugin .so files (elder.library_loader's
 // findLibraryFile()) - the default assumes this is run from an
@@ -320,7 +481,7 @@ struct MsgRate { double rate; }
 // run_elder() directly, if your layout differs.
 immutable string[] defaultLibrarySearchPaths = ["../plugins/mbs", "../plugins/example", "../plugins/example_d", "../plugins/std", "."];
 
-void run_elder(Tid main_thread_tid, string config_filename)
+void run_elder(Tid main_thread_tid, string config_filename, const string[] mbsSourcesInit = [])
 {
 	import elder.dsl.loader : loadConfigFile;
 	import elder.engine : Engine, EngineError;
@@ -383,6 +544,27 @@ void run_elder(Tid main_thread_tid, string config_filename)
 
 	main_thread.send(MsgAck()); // main thread is waiting for this to see if everything started up properly
 
+	// Fairy-supplied MBS data (this module's own doc comment, third
+	// bullet): opened only now, after the Engine itself is known good -
+	// an engine-construction failure above returns before this ever
+	// allocates anything to clean up.
+	string[] mbsSources = mbsSourcesInit.dup;
+	string mbsSource;
+	string activeSource;
+	s_evt_channel* mbsChannel;
+	if (mbsSources.length > 0)
+	{
+		mbsChannel = f_evt_control();
+		mbsSource = openElderMbsSource(mbsChannel, mbsSources[0], activeSource);
+	}
+	scope(exit) if (mbsChannel !is null)
+	{
+		f_evt_get_close(mbsChannel);
+		import core.stdc.stdlib : free;
+		free(mbsChannel);
+	}
+	RawSubevent[] subevents;
+
 	bool stop = false;
 	done = false;
 	double rate = 0;
@@ -403,6 +585,33 @@ void run_elder(Tid main_thread_tid, string config_filename)
 		{
 			--i; // don't count idle rounds into the "rate" number
 		}
+		else if (mbsSources.length > 0)
+		{
+			enum GETEVT_SUCCESS = 0;
+			int* eventHeaderPtr, bufferHeaderPtr;
+			int result = f_evt_get_event(mbsChannel, &eventHeaderPtr, &bufferHeaderPtr);
+			if (result != GETEVT_SUCCESS)
+			{
+				import std.stdio : writeln;
+				writeln("end of file");
+				mbsSources = mbsSources[1 .. $];
+				mbsSource = mbsSources.length > 0 ? openElderMbsSource(mbsChannel, mbsSources[0], activeSource) : null;
+				if (mbsSource is null)
+				{
+					writeln("all files processed");
+					done = true;
+				}
+				--i; // the round that found "no more events" isn't a real event either
+			}
+			else
+			{
+				auto eventHeader = cast(const(sMbsEventHeader)*) eventHeaderPtr;
+				int eventSize = (eventHeader.iWords - 2) / 2; // MBS's own 16-bit-"word" to 32-bit-longword conversion
+				auto eventWords = (cast(const(uint)*) eventHeader)[0 .. eventSize];
+				parseMbsSubevents(eventWords, subevents);
+				engine.injectEvent(subevents);
+			}
+		}
 		else if (engine.hasSources())
 		{
 			done = !engine.runOnce();
@@ -411,24 +620,26 @@ void run_elder(Tid main_thread_tid, string config_filename)
 		}
 		else
 		{
-			// No `source` declared - elder.engine's own doc comment on
-			// hasSources() says a config like this was always meant to
-			// be driven by the host calling clearAll()+step() itself,
-			// pushing external input before each step(); this host
-			// has no external input to push, so it just ticks the
-			// ordinary processor graph forever instead - exactly right
-			// for a self-sufficient processor that needs no raw data
-			// at all (e.g. plugins/example_d's RandomNumberGenerator),
-			// and harmless (if pointless) for a config with nothing to
-			// tick. Never sets `done` - runs until explicitly stopped.
+			// No `source` declared and no MBS data supplied either -
+			// elder.engine's own doc comment on hasSources() says a
+			// config like this was always meant to be driven by the
+			// host calling clearAll()+step() itself, pushing external
+			// input before each step(); this host has no external
+			// input to push, so it just ticks the ordinary processor
+			// graph forever instead - exactly right for a self-
+			// sufficient processor that needs no raw data at all (e.g.
+			// plugins/example_d's RandomNumberGenerator), and harmless
+			// (if pointless) for a config with nothing to tick. Never
+			// sets `done` - runs until explicitly stopped.
 			engine.clearAll();
 			engine.step();
 		}
 		receiveTimeout((paused || done) ? 100.msecs : Duration.zero,
-			(MsgPause    msg) { paused = true;  main_thread.send(MsgAck()); },
-			(MsgContinue msg) { paused = false; main_thread.send(MsgAck()); },
-			(MsgStop     msg) { paused = false; stop = true; done = false; },
-			(MsgGetRate  msg) { main_thread.send(MsgRate(rate)); }
+			(MsgPause            msg) { paused = true;  main_thread.send(MsgAck()); },
+			(MsgContinue         msg) { paused = false; main_thread.send(MsgAck()); },
+			(MsgStop             msg) { paused = false; stop = true; done = false; },
+			(MsgGetRate          msg) { main_thread.send(MsgRate(rate)); },
+			(MsgGetCurrentSource msg) { main_thread.send(MsgCurrentSource(activeSource is null ? "" : activeSource.idup)); }
 		);
 		if (stop)
 			break;

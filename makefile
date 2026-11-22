@@ -46,8 +46,8 @@ elder_processor.o: $(ELDER_DIR)/cpp/processor.cpp $(ELDER_DIR)/cpp/processor.hpp
 elder-plugins:
 	$(MAKE) -C $(ELDER_DIR) plugins/example/libelderexample.so plugins/mbs/libeldermbs.so plugins/example_d/libelderexample_d.so plugins/std/libelderstd.so
 
-fairy-elder: src/*.d elder_processor.o elder-plugins
-	dmd -Isrc -I$(ELDER_DIR)/source -J$(ELDER_DIR)/cpp -i src/app.d elder_processor.o \
+fairy-elder: src/*.d src/mbsapi/*.c elder_processor.o elder-plugins
+	dmd -Isrc -I$(ELDER_DIR)/source -J$(ELDER_DIR)/cpp -i src/app.d src/mbsapi/*.c elder_processor.o \
 		$(ELDER_DIR)/source/elder/parameter_store.d $(ELDER_DIR)/source/elder/event_injector.d \
 		-of=fairy-elder -version=elder -L--export-dynamic -L-lstdc++ -L-ldl $(LD_FLAGS)
 
@@ -58,8 +58,8 @@ fairy-elder: src/*.d elder_processor.o elder-plugins
 # segfaults immediately on startup from the resulting runtime-ABI
 # mismatch between dmd's and ldc's separate D runtimes, not anything
 # to do with elder or elder_support.d itself.
-fairy-elder-gtk3: src/*.d elder_processor.o elder-plugins
-	$(DC) -Isrc -I$(ELDER_DIR)/source -J$(ELDER_DIR)/cpp -i src/app.d elder_processor.o \
+fairy-elder-gtk3: src/*.d src/mbsapi/*.c elder_processor.o elder-plugins
+	$(DC) -Isrc -I$(ELDER_DIR)/source -J$(ELDER_DIR)/cpp -i src/app.d src/mbsapi/*.c elder_processor.o \
 		$(ELDER_DIR)/source/elder/parameter_store.d $(ELDER_DIR)/source/elder/event_injector.d \
 		-of=fairy-elder-gtk3 --d-version=gtk3 --d-version=elder -L--export-dynamic -L-lstdc++ -L-ldl $(LD_FLAGS) $(CFLAGS)
 
@@ -81,7 +81,7 @@ test-expression:
 	dmd -g -cov -Isrc -i -unittest -main -run src/expression.d    && tail -n 1 src-expression.lst
 
 test-elder-support: elder_processor.o
-	dmd -Isrc -I$(ELDER_DIR)/source -J$(ELDER_DIR)/cpp -unittest -main -i src/elder_support.d \
+	dmd -Isrc -I$(ELDER_DIR)/source -J$(ELDER_DIR)/cpp -unittest -main -i src/elder_support.d src/mbsapi/*.c \
 		$(ELDER_DIR)/source/elder/parameter_store.d $(ELDER_DIR)/source/elder/event_injector.d \
 		elder_processor.o -L-lstdc++ -of=/tmp/elder_support_unittest
 	/tmp/elder_support_unittest
