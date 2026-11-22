@@ -84,6 +84,19 @@ struct MsgHist1dCreate {
 	shared Hist1 hist;
 }
 
+//! elder.growable_hist1d asks this once, per histogram, right before
+//! it decides what to fill its own never-touched bins with - so its
+//! own internal bookkeeping and whatever this returns always agree.
+//! Hist1 supports either 0.0 ("zero_init") or double.init/NaN (its
+//! own older default, meaningful to its own stats code: a NaN bin is
+//! excluded from mean/stddev, a 0.0 one counts as "filled with
+//! zero") - elderHist1dCreate below always asks for zero_init=true,
+//! so this answers 0.0 to match.
+extern(C) double elderHist1dInitialValue() @nogc
+{
+	return 0.0;
+}
+
 extern(C) int elderHist1dCreate(const char *name, int n_bins, double left, double right)
 {
 	import std.conv : to;
@@ -123,6 +136,16 @@ struct MsgHist2dCreate {
 	shared Hist2 hist;
 }
 
+//! Same idea as elderHist1dInitialValue() above. Hist2 has no
+//! zero_init flag at all yet - its bins are always double.init/NaN
+//! until a real fill touches them - so this answers that, and
+//! elderHist2dCreate below leaves Hist2's own `initial` constructor
+//! argument at its default (double.init) to match.
+extern(C) double elderHist2dInitialValue() @nogc
+{
+	return double.init;
+}
+
 extern(C) int elderHist2dCreate(const char* name, int n_bins_x, double left_x, double right_x,
 	int n_bins_y, double left_y, double right_y)
 {
@@ -135,13 +158,7 @@ extern(C) int elderHist2dCreate(const char* name, int n_bins_x, double left_x, d
 	// (elder.engine's own "proc1/label1:proc2/label2" convention) -
 	// no separate per-axis label, unlike elderpt's own interface, so
 	// the combined name stands in for both axis labels too.
-	//
-	// `initial: 0.0` - matching elderHist1dCreate's own zero=true -
-	// so an elder-created Hist2's bins start real numbers, never
-	// Hist2's own NaN sentinel default; elder.growable_hist2d's own
-	// bins_ array is always zero-based too, so this keeps both sides
-	// consistent from the very first fill, not just after a setBins().
-	elder_histograms_2D[handle] = new Hist2(n_bins_x, n_bins_y, left_x, right_x, itemname, left_y, right_y, itemname, 0.0);
+	elder_histograms_2D[handle] = new Hist2(n_bins_x, n_bins_y, left_x, right_x, itemname, left_y, right_y, itemname);
 	main_thread.send(MsgHist2dCreate(itemname, cast(shared Hist2) elder_histograms_2D[handle]));
 	return handle;
 }
@@ -318,9 +335,11 @@ void run_elder(Tid main_thread_tid, string config_filename)
 	// INSIDE the Engine constructor itself, once per declared histogram -
 	// too late to matter once `new Engine(...)` has already returned.
 	VizConnector connector;
+	connector.hist1dInitialValue = &elderHist1dInitialValue;
 	connector.hist1dCreate = &elderHist1dCreate;
 	connector.hist1dFill = &elderHist1dFill;
 	connector.hist1dSetBins = &elderHist1dSetBins;
+	connector.hist2dInitialValue = &elderHist2dInitialValue;
 	connector.hist2dCreate = &elderHist2dCreate;
 	connector.hist2dFill = &elderHist2dFill;
 	connector.hist2dSetBins = &elderHist2dSetBins;
