@@ -612,11 +612,12 @@ void run_elder(Tid main_thread_tid, string config_filename, const string[] mbsSo
 				parseMbsSubevents(eventWords, subevents);
 				// elderpt's own real implicit "event" processor (elderpt::process::Event)
 				// exposed equivalents of all three of these as its own output channels,
-				// filled from these same headers - elder.engine's own
-				// ':event.trigger'/':event.number'/':event.event_time' special
-				// references are the equivalent (':event.analysis_time' is stamped
-				// by Engine itself, not given here). There is no per-event timestamp
-				// in the real MBS format, only a per-buffer one (iTimeSpecNanoSec is,
+				// filled from these same headers - elder.event_processor.EventProcessor,
+				// the real "event" processor elder.engine.Engine auto-instantiates, is
+				// the equivalent ("event.trigger"/"event.number"/"event.event_time",
+				// an ORDINARY processor reference - "event.analysis_time" is stamped by
+				// Engine itself, not given here). There is no per-event timestamp in
+				// the real MBS format, only a per-buffer one (iTimeSpecNanoSec is,
 				// despite its name, actually milliseconds - confirmed empirically
 				// against real MBS data, same as fairy's own real elderpt.d
 				// integration already relies on) - every event sharing a buffer
