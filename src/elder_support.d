@@ -662,6 +662,7 @@ void run_elder(Tid main_thread_tid, string config_filename, const string[] mbsSo
 			break;
 	}
 
+	engine.finalizeAll();
 	engine.shutdown();
 	main_thread.send(MsgAck());
 }
