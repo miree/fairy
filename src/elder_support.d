@@ -75,7 +75,7 @@ module elder_support;
 
 import std.concurrency;
 import mbsapi_import;
-import elder.processor : RawSubevent;
+import elder.processor : RawSubevent, EventHeader;
 Tid main_thread;
 
 bool running = false;
@@ -609,7 +609,12 @@ void run_elder(Tid main_thread_tid, string config_filename, const string[] mbsSo
 				int eventSize = (eventHeader.iWords - 2) / 2; // MBS's own 16-bit-"word" to 32-bit-longword conversion
 				auto eventWords = (cast(const(uint)*) eventHeader)[0 .. eventSize];
 				parseMbsSubevents(eventWords, subevents);
-				engine.injectEvent(subevents);
+				// elderpt's own real implicit "event" processor (elderpt::process::Event)
+				// exposed these same two fields, filled from this same header, as its
+				// own `trigger`/`number` output channels - elder.engine's own
+				// ':event.trigger'/':event.number' special references are the equivalent.
+				auto header = EventHeader(eventHeader.iTrigger, eventHeader.iEventNumber);
+				engine.injectEvent(header, subevents);
 			}
 		}
 		else if (engine.hasSources())
