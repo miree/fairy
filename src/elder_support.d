@@ -75,7 +75,7 @@ module elder_support;
 
 import std.concurrency;
 import mbsapi_import;
-import elder.processor : RawSubevent, EventHeader;
+import elder.processor : RawSubevent, EventHeader, Value;
 Tid main_thread;
 
 bool running = false;
@@ -606,14 +606,25 @@ void run_elder(Tid main_thread_tid, string config_filename, const string[] mbsSo
 			else
 			{
 				auto eventHeader = cast(const(sMbsEventHeader)*) eventHeaderPtr;
+				auto bufferHeader = cast(const(sMbsBufferHeader)*) bufferHeaderPtr;
 				int eventSize = (eventHeader.iWords - 2) / 2; // MBS's own 16-bit-"word" to 32-bit-longword conversion
 				auto eventWords = (cast(const(uint)*) eventHeader)[0 .. eventSize];
 				parseMbsSubevents(eventWords, subevents);
 				// elderpt's own real implicit "event" processor (elderpt::process::Event)
-				// exposed these same two fields, filled from this same header, as its
-				// own `trigger`/`number` output channels - elder.engine's own
-				// ':event.trigger'/':event.number' special references are the equivalent.
-				auto header = EventHeader(eventHeader.iTrigger, eventHeader.iEventNumber);
+				// exposed equivalents of all three of these as its own output channels,
+				// filled from these same headers - elder.engine's own
+				// ':event.trigger'/':event.number'/':event.event_time' special
+				// references are the equivalent (':event.analysis_time' is stamped
+				// by Engine itself, not given here). There is no per-event timestamp
+				// in the real MBS format, only a per-buffer one (iTimeSpecNanoSec is,
+				// despite its name, actually milliseconds - confirmed empirically
+				// against real MBS data, same as fairy's own real elderpt.d
+				// integration already relies on) - every event sharing a buffer
+				// shares its timestamp too.
+				EventHeader header;
+				header.triggerNumber = eventHeader.iTrigger;
+				header.eventNumber = eventHeader.iEventNumber;
+				header.eventTime = Value(cast(long) bufferHeader.iTimeSpecSec, bufferHeader.iTimeSpecNanoSec / 1000.0);
 				engine.injectEvent(header, subevents);
 			}
 		}
