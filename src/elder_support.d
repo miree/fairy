@@ -140,11 +140,37 @@ extern(C) void elderHist1dFill(int handle, double value) @nogc
 //! bins, requiring a doubling - see its own doc comment) - NOT every
 //! event, so this doesn't need @nogc the way elderHist1dFill does.
 //! `bins` is elder's own already-rebinned copy; this just adopts it.
+//!
+//! Sent as a MESSAGE, applied on the MAIN thread - unlike
+//! elderHist1dFill()'s own direct, unsynchronized mutation of the
+//! SAME shared Hist1 the main thread concurrently renders (this
+//! module's own top-of-file doc comment: deliberately fine for an
+//! ordinary fill(), since one bin being off by a count or two is
+//! never visible). A wholesale setBins() replaces EVERY bin at once -
+//! a waveform/picture (engine.d's own WaveformBinding/PictureBinding,
+//! or their indexedList-expanded groups) is exactly the "complete
+//! entity" the user described: the main thread must never render it
+//! half-updated. elderpt's own real fairy integration (elderpt.d's
+//! trace_set_value()) drew this same line for its own waveforms -
+//! buffering a whole trace privately, then sending it as ONE message
+//! only once complete - just via a second, un-shared Hist1 rather
+//! than this module's own simpler "send the already-complete array
+//! straight through" shape, since elder's own hist1dSetBins is always
+//! handed the whole new content in one call to begin with (never
+//! fills bin by bin the way the real TraceFiller did). The rare
+//! growable-histogram rebin case rides along for free, for the same
+//! reason - every bin changes there too, not just a waveform/picture's.
+struct MsgHist1dSetBins
+{
+	shared Hist1 hist;
+	immutable(double)[] bins;
+	double left, right;
+}
 extern(C) void elderHist1dSetBins(int handle, int nbins, double left, double right, const double* bins)
 {
 	if (handle < 0 || handle >= elder_histograms_1D.length)
 		return;
-	elder_histograms_1D[handle].setBins(bins[0 .. nbins].dup, left, right);
+	main_thread.send(MsgHist1dSetBins(cast(shared Hist1) elder_histograms_1D[handle], bins[0 .. nbins].idup, left, right));
 }
 
 // --- the 2D-histogram quarter ---
@@ -194,12 +220,23 @@ extern(C) void elderHist2dFill(int handle, double x, double y) @nogc
 //! doesn't need @nogc the way elderHist2dFill does. `bins` is
 //! elder's own already-rebinned copy (row-major, y*nbinsX+x); this
 //! just adopts it.
+//!
+//! Sent as a message, applied on the main thread - same reasoning as
+//! elderHist1dSetBins()'s own doc comment just above (a 2D picture is
+//! exactly as much a "complete entity" as a 1D waveform).
+struct MsgHist2dSetBins
+{
+	shared Hist2 hist;
+	immutable(double)[] bins;
+	double leftX, rightX, leftY, rightY;
+}
 extern(C) void elderHist2dSetBins(int handle, int nbinsX, double leftX, double rightX,
 	int nbinsY, double leftY, double rightY, const double* bins)
 {
 	if (handle < 0 || handle >= elder_histograms_2D.length)
 		return;
-	elder_histograms_2D[handle].setBins(bins[0 .. nbinsX * nbinsY].dup, leftX, rightX, leftY, rightY);
+	main_thread.send(MsgHist2dSetBins(cast(shared Hist2) elder_histograms_2D[handle],
+		bins[0 .. nbinsX * nbinsY].idup, leftX, rightX, leftY, rightY));
 }
 
 // --- the Window1D-condition quarter ---

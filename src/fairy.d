@@ -584,6 +584,24 @@ version (elder) {
 		fairy.session.add_item(msg.name, cast(Hist2)msg.hist, NameCollisionPolicy.replace);
 	}
 
+	// elderHist1dSetBins()/elderHist2dSetBins()'s own doc comment in
+	// elder_support.d: a waveform/picture (or a growable histogram's
+	// own rare rebin) is a complete-entity replace of every bin at
+	// once, applied here on the MAIN thread - the same thread that
+	// renders it - so it's never visible half-updated, unlike an
+	// ordinary fill()'s own direct, unsynchronized mutation.
+	@trusted
+	void handle_elder_MsgHist1dSetBins(MsgHist1dSetBins msg) {
+		import histogram;
+		(cast(Hist1)msg.hist).setBins(msg.bins.dup, msg.left, msg.right);
+	}
+
+	@trusted
+	void handle_elder_MsgHist2dSetBins(MsgHist2dSetBins msg) {
+		import histogram;
+		(cast(Hist2)msg.hist).setBins(msg.bins.dup, msg.leftX, msg.rightX, msg.leftY, msg.rightY);
+	}
+
 	@trusted
 	void handle_elder_MsgCondition1DCreate(MsgCondition1DCreate msg) {
 		import item, gate;
@@ -653,6 +671,8 @@ bool iterate(uint timeout_ms) {
 		while (receiveTimeout(dur!"msecs"(0),
 			&handle_elder_MsgHist1dCreate,
 			&handle_elder_MsgHist2dCreate,
+			&handle_elder_MsgHist1dSetBins,
+			&handle_elder_MsgHist2dSetBins,
 			&handle_elder_MsgCondition1DCreate,
 			&handle_elder_MsgCondition2DCreate,
 			&handle_elder_MsgConditionPolygonCreate
