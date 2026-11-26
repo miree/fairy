@@ -251,7 +251,15 @@ public:
 
 	override Visualizer create_visualizer(BackendInterface backend, Visualizer old = null) 
 	{
-		return new FunctionVisualizer(this);
+		auto visualizer = new FunctionVisualizer(this);
+		// interactive fitting calls do_fit() which bumps item_version, so draw_content()
+		// recreates this visualizer on the next redraw (during a ctrl-drag and again when the
+		// mouse button is released). Carry the handle selection over from the predecessor
+		// instead of dropping it.
+		if (auto old_visualizer = cast(FunctionVisualizer) old) {
+			visualizer.transfer_selection(old_visualizer);
+		}
+		return visualizer;
 	}
 
 

@@ -402,6 +402,20 @@ public:
 		}
 		return BoundingBox();
 	}
+	// carry the interactive selection state over from a predecessor visualizer of the same item.
+	// Needed because CanvasPainter.draw_content() recreates the visualizer whenever the item's
+	// getVersion() changes -- e.g. during interactive fitting, where do_fit() bumps the version
+	// while the selection of handles must survive the rebuild.
+	void transfer_selection(HierarchicalPointsVisualizer old) {
+		import std.algorithm : filter;
+		import std.array : array;
+		// keep only indices that are still valid for this (possibly resized) set of points
+		selected_points = old.selected_points.filter!(i => i >= 0 && i < cast(long)points.length).array;
+		highlighted_point_index = (old.highlighted_point_index >= 0 && old.highlighted_point_index < cast(long)points.length)
+		                          ? old.highlighted_point_index : -1;
+		update_move_indices(highlighted_point_index);
+	}
+
 	override bool setHighlightHandle(long handle) {
 		import std.stdio;
 		if (highlighted_point_index != handle) {
