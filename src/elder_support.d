@@ -511,12 +511,57 @@ unittest
 }
 
 // Where to look for elder's own plugin .so files (elder.library_loader's
-// findLibraryFile()) - the default assumes this is run from an
+// findLibraryFile()) - the dev-tree defaults assume this is run from an
 // "elder/fairy" submodule checkout, with elder's own plugins/ one level
 // up. Not configurable from the UI yet (see this module's own doc
 // comment on scope) - edit here, or pass your own list if you call
 // run_elder() directly, if your layout differs.
 immutable string[] defaultLibrarySearchPaths = ["../plugins/mbs", "../plugins/example", "../plugins/example_d", "../plugins/std", "."];
+
+// ELDER_PLUGIN_PATH, if set, is a colon-separated list of extra
+// directories searched BEFORE defaultLibrarySearchPaths above - same
+// convention as PATH/LD_LIBRARY_PATH. Exists for an INSTALLED
+// fairy-elder-gtk3 (elder's own `make install-all`, installing plugin
+// .so's to a fixed directory like $HOME/.local/lib that has nothing
+// to do with wherever the user happens to run fairy from, or with
+// whatever directory their own .config file lives in): the dev-tree
+// defaults above are all relative to the CURRENT WORKING DIRECTORY,
+// which works for a checkout but not for a binary invoked from
+// anywhere, on a config file that may itself live somewhere else
+// entirely - cd-ing into the install directory first (the other way
+// to make "." resolve) was considered and rejected, since the SAME
+// current working directory doubles as the base every relative path
+// INSIDE the .config file (and elder.parameter_store's own
+// "<processor>.json" files) resolves against; moving it would just
+// trade one broken relative path for another.
+string[] librarySearchPaths()
+{
+	import std.process : environment;
+	import std.array : split;
+
+	string[] paths;
+	immutable extra = environment.get("ELDER_PLUGIN_PATH", "");
+	if (extra.length)
+		paths ~= extra.split(":");
+	paths ~= defaultLibrarySearchPaths;
+	return paths;
+}
+
+unittest
+{
+	import std.process : environment;
+
+	environment.remove("ELDER_PLUGIN_PATH");
+	assert(librarySearchPaths() == defaultLibrarySearchPaths);
+
+	environment["ELDER_PLUGIN_PATH"] = "/opt/elder/lib";
+	assert(librarySearchPaths() == ["/opt/elder/lib"] ~ defaultLibrarySearchPaths);
+
+	environment["ELDER_PLUGIN_PATH"] = "/opt/a:/opt/b";
+	assert(librarySearchPaths() == ["/opt/a", "/opt/b"] ~ defaultLibrarySearchPaths);
+
+	environment.remove("ELDER_PLUGIN_PATH");
+}
 
 void run_elder(Tid main_thread_tid, string config_filename, const string[] mbsSourcesInit = [])
 {
@@ -555,7 +600,7 @@ void run_elder(Tid main_thread_tid, string config_filename, const string[] mbsSo
 	try
 	{
 		auto file = loadConfigFile(config_filename);
-		engine = new Engine(file, defaultLibrarySearchPaths);
+		engine = new Engine(file, librarySearchPaths());
 	}
 	catch (EngineError e)
 	{
