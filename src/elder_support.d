@@ -117,14 +117,27 @@ extern(C) double elderHist1dInitialValue() @nogc
 	return 0.0;
 }
 
-extern(C) int elderHist1dCreate(const char *name, int n_bins, double left, double right)
+//! The axis label a Hist1/Hist2 shows under its own axis: elder
+//! passes the .config's `histogram value("axis-name")` label, falling
+//! back to the channel's own name (elderpt's own convention), and
+//! null/"" only when there's genuinely no name to offer - the item's
+//! own name stands in for that.
+private string elderAxisLabel(const char* axis, string fallback)
+{
+	import std.conv : to;
+	if (axis is null || axis[0] == '\0')
+		return fallback;
+	return axis.to!string;
+}
+
+extern(C) int elderHist1dCreate(const char *name, const char *axis, int n_bins, double left, double right)
 {
 	import std.conv : to;
 	int handle = elder_histograms_1D_count++;
 	string itemname = name.to!string;
 	if (elder_histograms_1D.length <= handle)
 		elder_histograms_1D.length = handle + 1;
-	elder_histograms_1D[handle] = new Hist1(n_bins, left, right, itemname, true);
+	elder_histograms_1D[handle] = new Hist1(n_bins, left, right, elderAxisLabel(axis, itemname), true);
 	main_thread.send(MsgHist1dCreate(itemname, cast(shared Hist1) elder_histograms_1D[handle]));
 	return handle;
 }
@@ -192,19 +205,20 @@ extern(C) double elderHist2dInitialValue() @nogc
 	return double.init;
 }
 
-extern(C) int elderHist2dCreate(const char* name, int n_bins_x, double left_x, double right_x,
-	int n_bins_y, double left_y, double right_y)
+extern(C) int elderHist2dCreate(const char* name, const char* axis1, int n_bins_x, double left_x, double right_x,
+	const char* axis2, int n_bins_y, double left_y, double right_y)
 {
 	import std.conv : to;
 	int handle = elder_histograms_2D_count++;
 	string itemname = name.to!string;
 	if (elder_histograms_2D.length <= handle)
 		elder_histograms_2D.length = handle + 1;
-	// elder.viz_connector's hist2dCreate gives only ONE combined name
-	// (elder.engine's own "proc1/label1:proc2/label2" convention) -
-	// no separate per-axis label, unlike elderpt's own interface, so
-	// the combined name stands in for both axis labels too.
-	elder_histograms_2D[handle] = new Hist2(n_bins_x, n_bins_y, left_x, right_x, itemname, left_y, right_y, itemname);
+	// elder.viz_connector's hist2dCreate carries a per-axis name
+	// (axis1/axis2 - the two LabeledRef labels from the .config,
+	// elderpt's own hist2d_create() shape), each falling back to the
+	// combined item name only when null/empty.
+	elder_histograms_2D[handle] = new Hist2(n_bins_x, n_bins_y, left_x, right_x,
+		elderAxisLabel(axis1, itemname), left_y, right_y, elderAxisLabel(axis2, itemname));
 	main_thread.send(MsgHist2dCreate(itemname, cast(shared Hist2) elder_histograms_2D[handle]));
 	return handle;
 }
@@ -754,7 +768,7 @@ unittest
 	import std.concurrency;
 	main_thread = thisTid;
 
-	int h2d = elderHist2dCreate("test2d\0".ptr, 5, -10.0, 10.0, 5, -20.0, 20.0);
+	int h2d = elderHist2dCreate("test2d\0".ptr, "x_axis\0".ptr, 5, -10.0, 10.0, "y_axis\0".ptr, 5, -20.0, 20.0);
 	assert(h2d >= 0);
 	auto created2d = receiveOnly!MsgHist2dCreate();
 	assert(created2d.name == "test2d");
@@ -763,6 +777,8 @@ unittest
 	assert(snapshot.bins_x == 5 && snapshot.bins_y == 5);
 	assert(snapshot.left == -10.0 && snapshot.right == 10.0);
 	assert(snapshot.bottom == -20.0 && snapshot.top == 20.0);
+	assert(snapshot.xlabel == "x_axis" && snapshot.ylabel == "y_axis",
+		"expected the per-axis names to become the Hist2's own axis labels");
 
 	elderHist2dFill(h2d, 0.0, 0.0); // dead center - must land in the middle bin of both axes
 	assert(hist2d.get_data().bins[2 * 5 + 2] == 1.0);
