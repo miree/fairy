@@ -67,7 +67,7 @@ end
 
 processor gate std.condition_window1d()
     x <- stitched.unpacker.word_count;
-    histogram x | x_window 10,0,10;
+    histogram x | condition 10,0,10;
 end
 `);
     scope(exit) remove(configPath);
