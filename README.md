@@ -74,6 +74,10 @@ Polygon gates have a richer set of actions than 1D/2D-windows.
  - A point can be deleted by left click on the point while the Shift key is pressed.
  - The entire polygon can be scaled/rotated around its center by a left click an hold into the polygon area while the Shift/Ctrl key is pressed.
 
+#### conditions from an Elder analysis
+
+If a condition (1D-window, 2D-window, polygon gate) was created from a `.config` file by the Elder data analysis framework, interactive changes are copied back to Elder's own storage system only if the the state shown at the bottom of the Elder control window shows "Running", "Paused" when the "pause" button was pressed, or "Done" when the data source is exhausted. In the "Stopped" state, initially before pressing the start button, or after pressing the "stop" button, the Elder framework is not connected to the fairy gui and changes of the conditions are not copied back to Elder's storage system. **Any change that is done on an Elder-created condition in the "Stopped" state will be undone if the analysis is started again.**  
+
 #### interactive function fitting
 
 A `function` item is a 1D formula (e.g. a peak shape on top of a background) with parameters that can be fit to the data of a 1D histogram over some region, and that can additionally expose some of its parameters as draggable "handles" on the canvas, so that the start parameters of the fit can be adjusted interactively with the mouse instead of by editing numbers.

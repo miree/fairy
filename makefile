@@ -80,11 +80,24 @@ test-graphics:
 test-expression:
 	dmd -g -cov -Isrc -i -unittest -main -run src/expression.d    && tail -n 1 src-expression.lst
 
-test-elder-support: elder_processor.o
+test-elder-support: elder_processor.o elder-plugins
 	dmd -Isrc -I$(ELDER_DIR)/source -J$(ELDER_DIR)/cpp -unittest -main -i src/elder_support.d src/mbsapi/*.c \
 		$(ELDER_DIR)/source/elder/parameter_store.d $(ELDER_DIR)/source/elder/event_injector.d \
 		elder_processor.o -L-lstdc++ -of=/tmp/elder_support_unittest
 	/tmp/elder_support_unittest
+
+# A plain main(), NOT -unittest - src/idle_sync_test.d's own doc
+# comment explains why it has to be a standalone program rather than a
+# unittest{} block inside elder_support.d itself (where this test
+# lived at first): spawning a real, long-lived std.concurrency thread
+# from inside make test-elder-support's own combined-module unittest
+# binary throws OwnerTerminated the first time run_elder()'s own
+# background thread calls receiveTimeout().
+test-idle-sync: elder_processor.o elder-plugins
+	dmd -Isrc -I$(ELDER_DIR)/source -J$(ELDER_DIR)/cpp -i src/idle_sync_test.d src/mbsapi/*.c \
+		$(ELDER_DIR)/source/elder/parameter_store.d $(ELDER_DIR)/source/elder/event_injector.d \
+		elder_processor.o -L-lstdc++ -of=/tmp/elder_idle_sync_test
+	/tmp/elder_idle_sync_test
 
 clean:
 	rm -f fairy *.o src/*.i *.lst

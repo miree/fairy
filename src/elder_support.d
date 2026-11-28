@@ -636,6 +636,30 @@ void run_elder(Tid main_thread_tid, string config_filename, const string[] mbsSo
 		}
 		if (paused || done)
 		{
+			// elderpt.d's own run_elderpt() does the equivalent here
+			// (elder_pt_controller_idle(), Controller::idle() -> every
+			// processor's own fill_histograms(viscon_interface)) - this
+			// loop already never actually stops just because the data
+			// source is exhausted (done) or the user paused it, it just
+			// switches to idling at a reduced pace (the 100.msecs
+			// receiveTimeout below, instead of Duration.zero) - WITHOUT
+			// this call, a gate dragged in the GUI after the last event
+			// (or while paused) would never be read back or persisted
+			// to its own "<processor>.json" at all, no matter how long
+			// fairy keeps running, since that only otherwise happens as
+			// a side effect of engine.injectEvent()/engine.step()
+			// itself processing a new event. engine.syncConditions()
+			// (not elderpt's own fill_histograms(), which also re-fills
+			// every histogram from whatever stale channel values happen
+			// to still be sitting around between events, double-
+			// counting them) is the condition-only half of that, for
+			// exactly this reason - same mechanism Go4's own
+			// TGo4ElderProc uses from a background thread instead,
+			// since Go4 has no single, slow-paced idle loop of its own
+			// to simply fall through to (Go4/README.md's own "a gate
+			// edited in the GUI after the last event is no longer
+			// lost" section has the fuller story).
+			engine.syncConditions();
 			--i; // don't count idle rounds into the "rate" number
 		}
 		else if (mbsSources.length > 0)
