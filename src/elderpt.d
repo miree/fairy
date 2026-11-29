@@ -554,6 +554,14 @@ void run_elderpt(Tid main_thread_tid, const string config_filename, const string
 					writeln("end of file");
 					mbs_sources = mbs_sources[1..$];
 					if (mbs_sources !is null && mbs_sources.length > 0) {
+						// release the finished file's own fd/buffers
+						// first - f_evt_get_open() overwrites them on
+						// the same channel without closing anything
+						// itself (elder_support.d's own comment at its
+						// equivalent site has the measured details: one
+						// leaked fd + two buffers per file leaked
+						// without this)
+						f_evt_get_close(mbs_channel);
 						mbs_source = open_mbs_source(mbs_channel, mbs_sources[0]);
 					}
 					if (mbs_source is null || mbs_sources is null || mbs_sources.length == 0) {
@@ -585,7 +593,15 @@ void run_elderpt(Tid main_thread_tid, const string config_filename, const string
 					{
 						sMbsSubeventHeader *subevent_header = cast(sMbsSubeventHeader*)(&event_ptr[index]);
 
-						int subevent_length = ( subevent_header.iWords - 2 ) / 2 + 3;
+						// signed promotion + non-positive guard: iWords
+						// 0/1 underflows D's uint (0u-2)/2+3 into a
+						// value that reinterprets as a negative int,
+						// which would walk this loop backwards forever;
+						// see elder_support.d's parseMbsSubevents() for
+						// the same fix and its measured rationale
+						long subWords = subevent_header.iWords;
+						int subevent_length = subWords >= 2 ? cast(int)((subWords - 2) / 2) + 3 : 0;
+						if (subevent_length <= 0) break;
 						int data_length     = subevent_length - 3;
 						//writeln("data_length = ", data_length);
 						const uint *subev_data_ptr = &event_ptr[index+3];
