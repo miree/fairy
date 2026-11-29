@@ -871,7 +871,19 @@ private void runElderGuarded(Tid main_thread_tid, string config_filename, const 
 				// integration already relies on) - every event sharing a buffer
 				// shares its timestamp too.
 				EventHeader header;
-				header.triggerNumber = eventHeader.iTrigger;
+				// iTrigger packs the real trigger number into its OWN
+				// high 16 bits (same convention sMbs.h documents for
+				// iType: "low=type, high=subtype") - confirmed against
+				// elderpt.d's own real, long-proven handling of this
+				// exact field (both of its own two reads: "int
+				// event_trigger = (event_header.iTrigger>>16);"). The
+				// bare field, with no shift, mixes the real trigger
+				// number together with whatever's packed into the low
+				// 16 bits - every "event.trigger"-driven decision
+				// downstream (elder's own new per-subevent/module/
+				// processor `triggers` filter included) would act on
+				// a garbled value instead of the real one.
+				header.triggerNumber = eventHeader.iTrigger >> 16;
 				header.eventNumber = eventHeader.iEventNumber;
 				header.eventTime = Value(cast(long) bufferHeader.iTimeSpecSec, bufferHeader.iTimeSpecNanoSec / 1000.0);
 				try
