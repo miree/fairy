@@ -385,6 +385,38 @@ struct MsgRate { double rate; }
 struct MsgGetCurrentSource {}
 struct MsgCurrentSource { string name; }
 
+//! The last failure that stopped event processing ("" = never) - kept
+//! so the GUI's own "elder status" command can still tell the user WHY
+//! analysis stopped after the console output has scrolled away.
+//! Written by the worker thread only, read by others (the same
+//! one-way pattern as `done` above).
+__gshared string lastError;
+
+//! One exception escaped the Engine while processing events. Reporting
+//! it (console + the same MsgErr channel startup failures already use)
+//! and pausing is strictly better than letting it escape run_elder():
+//! an uncaught exception kills the worker thread, whose death
+//! std.concurrency then delivers to the GUI thread as a LinkedError -
+//! which nothing there handles, so the GUI looks perfectly fine right
+//! up to the moment the user presses pause/stop (the first receive()
+//! that collects it), and the whole app then dies with "Uncaught
+//! Recoverable Exception" instead of showing anything useful. (This is
+//! exactly how the run_0537.lmd ArrayIndexError above presented
+//! itself: "analysis silently stops mid-run", freeze on pause.) The
+//! offending event is simply skipped: a data-dependent failure stays
+//! a single-event failure, and the thread stays alive to answer
+//! pause/continue/stop.
+private void reportWorkerFailure(Throwable t)
+{
+	import std.stdio : stderr;
+	import std.format : format;
+	string where = t.file.length ? format("%s(%d): ", t.file, cast(int) t.line) : "";
+	lastError = where.length ? where ~ t.msg : t.msg;
+	stderr.writeln("elder: analysis stopped on error: ", lastError);
+	main_thread.send(MsgErr("analysis stopped on error: " ~ lastError));
+	paused = true; // the idle branch below keeps pumping messages
+}
+
 // --- fairy-supplied MBS data: ported from elderpt.d's own real
 // run_elderpt(), reusing the exact same MbsAPI calls (mbsapi_import,
 // fairy's own existing ImportC binding - see this module's own doc
@@ -483,11 +515,39 @@ void parseMbsSubevents(const(uint)[] eventWords, ref RawSubevent[] out_)
 	out_.length = 0;
 	int eventSize = cast(int) eventWords.length;
 	int index = 4; // the first subevent header starts after the 4-word event header
-	while (index < eventSize) {
+	while (index + 3 <= eventSize) {
+		// a subevent header's own 3 words must fit inside the event.
+		// The old `index < eventSize` bound accepted a header that the
+		// event's own word count already truncated - real data does
+		// contain those (run-transition marker events, e.g.
+		// run_0537.lmd's event #61987, 176s in: iWords=12, i.e. 5 words
+		// total, declaring a subevent whose own header needs words
+		// 4..6) - and the `&eventWords[index + 3]` below then indexed
+		// this exactly-length slice out of bounds: an ArrayIndexError
+		// thrown right inside fairy's analysis thread, which nothing
+		// there caught (the real "analysis silently stops mid-run, and
+		// the whole app dies once Pause presses its receive()" report).
 		auto subeventHeader = cast(const(sMbsSubeventHeader)*)(&eventWords[index]);
-		int subeventLength = (subeventHeader.iWords - 2) / 2 + 3;
+		// the same promotion-and-guard elder's own C++ MBSSource
+		// (plugins/mbs/mbs_source.cpp's injectFromEventBuffer) does:
+		// promote to signed BEFORE the subtraction first - in D's own
+		// uint arithmetic here, iWords 0 or 1 underflows (0u-2)/2+3 into
+		// a huge unsigned value that reinterprets as a NEGATIVE
+		// subeventLength - then never advance on a non-positive one (0
+		// would spin this loop forever, negative would walk it backwards
+		// just as forever, growing `out_` unboundedly either way).
+		long subWords = subeventHeader.iWords;
+		int subeventLength = subWords >= 2 ? cast(int)((subWords - 2) / 2) + 3 : 0;
+		if (subeventLength <= 0)
+			break; // malformed iWords - stop rather than loop forever
 		int dataLength = subeventLength - 3;
-		out_ ~= RawSubevent(subeventHeader.iSubeventID, &eventWords[index + 3], dataLength);
+		// the data pointer, built by arithmetic rather than by indexing
+		// the slice: a subevent's data legitimately runs past the
+		// event's own word count (MBS's own accounting, exactly as
+		// elder's own C++ MBSSource's comment there records it) - the
+		// words themselves do exist, in the surrounding MBS buffer, the
+		// slice we were handed is just deliberately shorter than that.
+		out_ ~= RawSubevent(subeventHeader.iSubeventID, eventWords.ptr + index + 3, dataLength);
 		index += subeventLength;
 	}
 }
@@ -522,6 +582,38 @@ unittest
 	uint[] oneSubevent = [0, 0, 0, 0, 4, 0, 0x42, 7];
 	parseMbsSubevents(oneSubevent, subevents);
 	assert(subevents.length == 1 && subevents[0].subeventId == 0x42 && subevents[0].data[0] == 7);
+
+	// the real event #61987 of run_0537.lmd (176s into the file, the one
+	// that froze fairy's analysis thread): iWords=12 -> exactly 5 words
+	// of event, yet the subevent header at index 4 declares more, i.e.
+	// the event's own word count truncates its header mid-word. Must
+	// stop cleanly with nothing injected - the OLD `index < eventSize`
+	// bound walked into `&eventWords[index + 3]` here and threw
+	// ArrayIndexError (bounds-checked D slice) right inside the worker
+	// thread: "analysis silently stops mid-run" on exactly this file.
+	uint[] truncatedMarker = [12, 0x1_000A, 0x1_0000, 471_997_711, 4];
+	parseMbsSubevents(truncatedMarker, subevents);
+	assert(subevents.length == 0);
+
+	// iWords = 0: elderpt.d-era C++ arithmetic would give 2 (harmless),
+	// but D's own uint arithmetic underflows (0u-2)/2+3 into a huge
+	// value that reinterprets as a negative int - the old code's
+	// `index += subeventLength` then walked backwards forever. Must
+	// stop immediately. (Covers 1 just as well; it's the same underflow.)
+	uint[] zeroWordsHeader = [0, 0, 0, 0, 0, 0, 0, 0];
+	parseMbsSubevents(zeroWordsHeader, subevents);
+	assert(subevents.length == 0);
+
+	// a subevent whose DATA legitimately runs past the event's own word
+	// count (the case elder's own C++ MBSSource documents as MBS's own
+	// accounting, NOT a bug): 8 words of event, header fully fits, the
+	// data's last words lie outside the slice - the pointer must be
+	// formed without indexing the slice (never dereferenced here, so
+	// the test can check the declared length without reading past it).
+	uint[] overrunData = [0, 0, 0, 0, 10, 0x99, 0x1234, 111];
+	parseMbsSubevents(overrunData, subevents);
+	assert(subevents.length == 1 && subevents[0].subeventId == 0x1234);
+	assert(subevents[0].length == 4); // (10-2)/2, reaching 2 words past the slice's end
 }
 
 // Where to look for elder's own plugin .so files (elder.library_loader's
@@ -673,7 +765,11 @@ void run_elder(Tid main_thread_tid, string config_filename, const string[] mbsSo
 			// to simply fall through to (Go4/README.md's own "a gate
 			// edited in the GUI after the last event is no longer
 			// lost" section has the fuller story).
-			engine.syncConditions();
+			try
+				engine.syncConditions();
+			catch (Throwable t) {} // idle rounds must stay alive; any
+			                       // real failure was already reported
+			                       // by the event-processing catches
 			--i; // don't count idle rounds into the "rate" number
 		}
 		else if (mbsSources.length > 0)
@@ -686,6 +782,18 @@ void run_elder(Tid main_thread_tid, string config_filename, const string[] mbsSo
 				import std.stdio : writeln;
 				writeln("end of file");
 				mbsSources = mbsSources[1 .. $];
+				// hand the finished file's own fd, read/event buffers
+				// (and fLmd control block) back BEFORE opening the next
+				// one: f_evt_get_open() happily overwrites
+				// l_channel_no/pc_io_buf/pc_evt_buf/pLmd itself without
+				// closing or freeing anything, so reopening without
+				// this leaked one fd + two buffers per file - measured
+				// at exactly one leaked fd per file switch against real
+				// data, which is what stopped a long multi-file run
+				// dead at the process's fd limit ("analysis stops after
+				// ~280 files", with the console's only complaint a
+				// single "failed to open file" line).
+				f_evt_get_close(mbsChannel);
 				mbsSource = mbsSources.length > 0 ? openElderMbsSource(mbsChannel, mbsSources[0], activeSource) : null;
 				if (mbsSource is null)
 				{
@@ -717,12 +825,24 @@ void run_elder(Tid main_thread_tid, string config_filename, const string[] mbsSo
 				header.triggerNumber = eventHeader.iTrigger;
 				header.eventNumber = eventHeader.iEventNumber;
 				header.eventTime = Value(cast(long) bufferHeader.iTimeSpecSec, bufferHeader.iTimeSpecNanoSec / 1000.0);
-				engine.injectEvent(header, subevents);
+				try
+					engine.injectEvent(header, subevents);
+				catch (Throwable t)
+				{
+					reportWorkerFailure(t);
+					--i; // a round that threw did not complete an event either
+				}
 			}
 		}
 		else if (engine.hasSources())
 		{
-			done = !engine.runOnce();
+			try
+				done = !engine.runOnce();
+			catch (Throwable t)
+			{
+				reportWorkerFailure(t);
+				--i; // a round that threw isn't a completed event either
+			}
 			if (done)
 				--i; // the round that found "no more events" isn't a real event either
 		}
@@ -740,7 +860,13 @@ void run_elder(Tid main_thread_tid, string config_filename, const string[] mbsSo
 			// (if pointless) for a config with nothing to tick. Never
 			// sets `done` - runs until explicitly stopped.
 			engine.clearAll();
-			engine.step();
+			try
+				engine.step();
+			catch (Throwable t)
+			{
+				reportWorkerFailure(t);
+				--i;
+			}
 		}
 		receiveTimeout((paused || done) ? 100.msecs : Duration.zero,
 			(MsgPause            msg) { paused = true;  main_thread.send(MsgAck()); },
@@ -753,8 +879,17 @@ void run_elder(Tid main_thread_tid, string config_filename, const string[] mbsSo
 			break;
 	}
 
-	engine.finalizeAll();
-	engine.shutdown();
+	// a failure while finalizing must still not swallow the final ack
+	// the GUI's "elder stop"/"elder restart" commands block on -
+	// otherwise that receive() hangs the whole app over a cleanup
+	// problem it can't do anything about.
+	try
+	{
+		engine.finalizeAll();
+		engine.shutdown();
+	}
+	catch (Throwable t)
+		reportWorkerFailure(t);
 	main_thread.send(MsgAck());
 }
 
