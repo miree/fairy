@@ -392,20 +392,25 @@ struct MsgCurrentSource { string name; }
 //! one-way pattern as `done` above).
 __gshared string lastError;
 
-//! One exception escaped the Engine while processing events. Reporting
-//! it (console + the same MsgErr channel startup failures already use)
-//! and pausing is strictly better than letting it escape run_elder():
-//! an uncaught exception kills the worker thread, whose death
-//! std.concurrency then delivers to the GUI thread as a LinkedError -
-//! which nothing there handles, so the GUI looks perfectly fine right
-//! up to the moment the user presses pause/stop (the first receive()
-//! that collects it), and the whole app then dies with "Uncaught
-//! Recoverable Exception" instead of showing anything useful. (This is
-//! exactly how the run_0537.lmd ArrayIndexError above presented
-//! itself: "analysis silently stops mid-run", freeze on pause.) The
-//! offending event is simply skipped: a data-dependent failure stays
-//! a single-event failure, and the thread stays alive to answer
-//! pause/continue/stop.
+//! One exception escaped a single call into the Engine while
+//! processing events. Reporting it (console + `lastError`, which
+//! "elder status" surfaces) and pausing - rather than just letting it
+//! escape run_elder() - keeps a single data-dependent failure from
+//! taking the whole analysis down with it: the offending event is
+//! simply skipped, and the thread stays alive to answer pause/
+//! continue/stop. (This is exactly how the run_0537.lmd ArrayIndexError
+//! used to present itself before every Engine call got its own guard
+//! like this one: "analysis silently stops mid-run", freeze on pause.)
+//!
+//! Deliberately does NOT also send an unsolicited MsgErr to
+//! main_thread here, unlike runElderGuarded()'s own last-resort catch
+//! below: nothing is necessarily blocked in a receive() waiting for
+//! one at this exact moment (the whole point of catching here is that
+//! the loop keeps running), so a message sent now would just sit in
+//! the GUI thread's mailbox until some LATER, unrelated command's own
+//! receive() call picks it up first - misattributing this failure to
+//! whatever the user happens to do next. `lastError` (polled, not
+//! pushed) has no such ordering problem.
 private void reportWorkerFailure(Throwable t)
 {
 	import std.stdio : stderr;
@@ -413,7 +418,6 @@ private void reportWorkerFailure(Throwable t)
 	string where = t.file.length ? format("%s(%d): ", t.file, cast(int) t.line) : "";
 	lastError = where.length ? where ~ t.msg : t.msg;
 	stderr.writeln("elder: analysis stopped on error: ", lastError);
-	main_thread.send(MsgErr("analysis stopped on error: " ~ lastError));
 	paused = true; // the idle branch below keeps pumping messages
 }
 
@@ -640,7 +644,52 @@ unittest
 // moving it would just trade one broken relative path for another.
 immutable string[] defaultLibrarySearchPaths = ["../plugins/mbs", "../plugins/example", "../plugins/example_d", "../plugins/std", "."];
 
+//! The one place in this module that may ever send main_thread an
+//! UNSOLICITED message (runElderGuarded()'s own doc comment has the
+//! full reasoning for why every OTHER failure path - reportWorkerFailure()
+//! included - deliberately does not): everything run_elder() itself
+//! can throw that we know about already has its own try/catch,
+//! turning a data-dependent failure into a logged, skip-and-continue
+//! event instead of letting it escape. This is the last resort for
+//! anything that ISN'T already individually guarded - a bug in code
+//! this module doesn't yet wrap (parseMbsSubevents()/
+//! openElderMbsSource() are not, for instance), an Error neither
+//! EngineError nor Exception below catches, or simply a case nobody
+//! has hit yet. Confirmed directly, not assumed: fairy's own ui.d
+//! starts this thread via `spawn()`, not `spawnLinked()` - an
+//! uncaught Throwable in a plain (unlinked) spawned thread is never
+//! delivered to the owner at all (a small standalone test: the owner's
+//! own receive() call, given literally any handler including one for
+//! `Throwable` itself, simply blocks forever - nothing ever arrives).
+//! Without this, whichever GUI command happens to be blocked in its
+//! own receive() waiting for a reply at the moment this thread dies
+//! would hang forever, with no way to ever notice the worker is gone -
+//! the original "GUI was fine right up until I pressed pause/stop"
+//! report, now closed for every throwing code path at once instead of
+//! one call site at a time.
 void run_elder(Tid main_thread_tid, string config_filename, const string[] mbsSourcesInit = [])
+{
+	import std.stdio : stderr;
+
+	main_thread = main_thread_tid;
+	try
+		runElderGuarded(main_thread_tid, config_filename, mbsSourcesInit);
+	catch (Throwable t)
+	{
+		lastError = t.msg;
+		stderr.writeln("elder: fatal error, worker thread exiting: ", t.msg);
+		try
+			main_thread.send(MsgErr("elder worker thread failed: " ~ t.msg));
+		catch (Throwable)
+		{
+			// the mailbox/owner Tid itself could theoretically be gone
+			// too (e.g. the GUI process is already tearing down) -
+			// nothing further to do but let this thread end quietly.
+		}
+	}
+}
+
+private void runElderGuarded(Tid main_thread_tid, string config_filename, const string[] mbsSourcesInit)
 {
 	import elder.dsl.loader : loadConfigFile;
 	import elder.engine : Engine, EngineError;

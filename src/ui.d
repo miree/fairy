@@ -1526,23 +1526,28 @@ string elder(string command, string config_file = null, string mbs_source = null
 	if (mbs_source !is null && mbs_source != "") sources ~= mbs_source;
 	if (more_sources !is null) sources ~= more_sources;
 	// The worker's replies to pause/continue/stop/restart all just boil
-	// down to "wait for its MsgAck", but a plain receive() of that Ack
-	// alone is what turned every past worker-thread death into a whole-
-	// app hang: an uncaught exception in the worker makes
-	// std.concurrency post a LinkedError into THIS thread's mailbox
-	// instead (matched by any Throwable handler below, its toString
-	// carrying the original message), and a receive() with no handler
-	// for it either blocks forever (no Ack will ever come) or aborts
-	// the GUI thread with "Uncaught Recoverable Exception" the moment
-	// the user first presses pause - the "GUI was fine right up until
-	// I pressed pause" report. Report it as an ordinary, visible error
-	// instead; elder_support.d's reportWorkerFailure() has by then
-	// usually already printed the same thing to the console.
+	// down to "wait for its MsgAck" - but a plain receive() of that Ack
+	// ALONE is what turned every past worker-thread death into a
+	// whole-app hang, and a `(Throwable t)` handler here does not fix
+	// that: std.concurrency only ever delivers a dead thread's
+	// exception to its OWNER when it was started via `spawnLinked()`,
+	// never via the plain `spawn()` this module actually uses below -
+	// confirmed directly (a small standalone test: an unlinked
+	// spawned thread's uncaught Throwable is simply never delivered
+	// at all; receive(), given any handler whatsoever, just blocks
+	// forever). What elder_support.d's own run_elder() actually sends
+	// in that case - after every individual Engine call's own
+	// try/catch already failed to contain it - is an ordinary MsgErr,
+	// the exact same message type a failed "start" already handles
+	// below; expectAck() now does too, so a worker that dies while
+	// paused/continued/stopped reports a visible error instead of
+	// hanging this thread forever waiting for an Ack that will never
+	// come.
 	void expectAck()
 	{
 		receive(
 			(MsgAck msg) {},
-			(Throwable t) { throw new Exception("elder worker thread failed: " ~ t.toString); }
+			(MsgErr msg) { throw new Exception("elder worker thread failed: " ~ msg.reason); }
 		);
 	}
 	if (command == "start") {
@@ -1596,7 +1601,7 @@ string elder(string command, string config_file = null, string mbs_source = null
 		string name;
 		receive(
 			(MsgCurrentSource msg) { name = msg.name.dup; },
-			(Throwable t) { throw new Exception("elder worker thread failed: " ~ t.toString); }
+			(MsgErr msg) { throw new Exception("elder worker thread failed: " ~ msg.reason); }
 		);
 		return name;
 	}
@@ -1627,7 +1632,7 @@ string elder(string command, string config_file = null, string mbs_source = null
 		double rate_result = 0.0;
 		receive(
 			(MsgRate msg) { rate_result = msg.rate; },
-			(Throwable t) { throw new Exception("elder worker thread failed: " ~ t.toString); }
+			(MsgErr msg) { throw new Exception("elder worker thread failed: " ~ msg.reason); }
 		);
 		import std.conv;
 		return rate_result.to!string;
