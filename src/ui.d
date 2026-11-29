@@ -1525,6 +1525,26 @@ string elder(string command, string config_file = null, string mbs_source = null
 	string[] sources;
 	if (mbs_source !is null && mbs_source != "") sources ~= mbs_source;
 	if (more_sources !is null) sources ~= more_sources;
+	// The worker's replies to pause/continue/stop/restart all just boil
+	// down to "wait for its MsgAck", but a plain receive() of that Ack
+	// alone is what turned every past worker-thread death into a whole-
+	// app hang: an uncaught exception in the worker makes
+	// std.concurrency post a LinkedError into THIS thread's mailbox
+	// instead (matched by any Throwable handler below, its toString
+	// carrying the original message), and a receive() with no handler
+	// for it either blocks forever (no Ack will ever come) or aborts
+	// the GUI thread with "Uncaught Recoverable Exception" the moment
+	// the user first presses pause - the "GUI was fine right up until
+	// I pressed pause" report. Report it as an ordinary, visible error
+	// instead; elder_support.d's reportWorkerFailure() has by then
+	// usually already printed the same thing to the console.
+	void expectAck()
+	{
+		receive(
+			(MsgAck msg) {},
+			(Throwable t) { throw new Exception("elder worker thread failed: " ~ t.toString); }
+		);
+	}
 	if (command == "start") {
 		if (elder_support.running) throw new Exception("elder already running, try \"elder stop\" or \"elder restart\"");
 
@@ -1541,7 +1561,7 @@ string elder(string command, string config_file = null, string mbs_source = null
 		if (!elder_support.running) throw new Exception("elder is not running");
 		else { // stop first
 			elder_support.tid.send(MsgStop());
-			receive((MsgAck msg) {});
+			expectAck();
 			elder_support.running = false;
 			elder_support.paused = false;
 		}
@@ -1553,7 +1573,10 @@ string elder(string command, string config_file = null, string mbs_source = null
 	}
 	if (command == "status") {
 		if (!elder_support.running) return "stopped";
-		if (elder_support.running && elder_support.paused) return "paused";
+		if (elder_support.running && elder_support.paused)
+			return elder_support.lastError.length
+				? "paused (after error: " ~ elder_support.lastError ~ ")"
+				: "paused";
 		if (elder_support.done) return "done";
 		return "running";
 	}
@@ -1571,9 +1594,10 @@ string elder(string command, string config_file = null, string mbs_source = null
 		if (!elder_support.running) throw new Exception("elder is not running");
 		elder_support.tid.send(MsgGetCurrentSource());
 		string name;
-		receive((MsgCurrentSource msg) {
-			name = msg.name.dup;
-		});
+		receive(
+			(MsgCurrentSource msg) { name = msg.name.dup; },
+			(Throwable t) { throw new Exception("elder worker thread failed: " ~ t.toString); }
+		);
 		return name;
 	}
 	if (command == "pause") {
@@ -1581,29 +1605,30 @@ string elder(string command, string config_file = null, string mbs_source = null
 		if (elder_support.paused)   throw new Exception("elder is already paused");
 		elder_support.paused = true;
 		elder_support.tid.send(MsgPause());
-		receive((MsgAck msg) {});
+		expectAck();
 	}
 	if (command == "continue") {
 		if (!elder_support.running) throw new Exception("elder is not running");
 		if (!elder_support.paused)   throw new Exception("elder is not paused");
 		elder_support.paused = false;
 		elder_support.tid.send(MsgContinue());
-		receive((MsgAck msg) {});
+		expectAck();
 	}
 	if (command == "stop") {
 		if (!elder_support.running) throw new Exception("elder is not running");
 		elder_support.running = false;
 		elder_support.paused = false;
 		elder_support.tid.send(MsgStop());
-		receive((MsgAck msg) {});
+		expectAck();
 	}
 	if (command == "rate") {
 		if (!elder_support.running) throw new Exception("elder is not running");
 		elder_support.tid.send(MsgGetRate());
 		double rate_result = 0.0;
-		receive((MsgRate msg) {
-			rate_result = msg.rate;
-		});
+		receive(
+			(MsgRate msg) { rate_result = msg.rate; },
+			(Throwable t) { throw new Exception("elder worker thread failed: " ~ t.toString); }
+		);
 		import std.conv;
 		return rate_result.to!string;
 	}
