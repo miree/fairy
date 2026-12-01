@@ -59,7 +59,7 @@ elder-plugins:
 
 fairy-elder: src/*.d src/mbsapi/*.c elder_processor.o elder-plugins
 	dmd -Isrc -I$(ELDER_DIR)/source -J$(ELDER_DIR)/cpp -i src/app.d src/mbsapi/*.c elder_processor.o \
-		$(ELDER_DIR)/source/elder/parameter_store.d $(ELDER_DIR)/source/elder/event_injector.d \
+		$(ELDER_DIR)/source/elder/parameter_store.d $(ELDER_DIR)/source/elder/event_injector.d $(ELDER_DIR)/source/elder/log_sink.d \
 		-of=fairy-elder -version=elder -L--export-dynamic -L-lstdc++ -L-ldl $(ELDER_LD_FLAGS)
 
 # Same as fairy-elder, but with the real GTK3 GUI backend - MUST use
@@ -71,7 +71,7 @@ fairy-elder: src/*.d src/mbsapi/*.c elder_processor.o elder-plugins
 # to do with elder or elder_support.d itself.
 fairy-elder-gtk3: src/*.d src/mbsapi/*.c elder_processor.o elder-plugins
 	$(DC) -Isrc -I$(ELDER_DIR)/source -J$(ELDER_DIR)/cpp -i src/app.d src/mbsapi/*.c elder_processor.o \
-		$(ELDER_DIR)/source/elder/parameter_store.d $(ELDER_DIR)/source/elder/event_injector.d \
+		$(ELDER_DIR)/source/elder/parameter_store.d $(ELDER_DIR)/source/elder/event_injector.d $(ELDER_DIR)/source/elder/log_sink.d \
 		-of=fairy-elder-gtk3 --d-version=gtk3 --d-version=elder -L--export-dynamic -L-lstdc++ -L-ldl $(ELDER_LD_FLAGS) $(CFLAGS)
 
 ###############################################################################
@@ -93,7 +93,7 @@ test-expression:
 
 test-elder-support: elder_processor.o elder-plugins
 	dmd -Isrc -I$(ELDER_DIR)/source -J$(ELDER_DIR)/cpp -unittest -main -i src/elder_support.d src/mbsapi/*.c \
-		$(ELDER_DIR)/source/elder/parameter_store.d $(ELDER_DIR)/source/elder/event_injector.d \
+		$(ELDER_DIR)/source/elder/parameter_store.d $(ELDER_DIR)/source/elder/event_injector.d $(ELDER_DIR)/source/elder/log_sink.d \
 		elder_processor.o -L-lstdc++ -of=/tmp/elder_support_unittest
 	/tmp/elder_support_unittest
 
@@ -106,7 +106,7 @@ test-elder-support: elder_processor.o elder-plugins
 # background thread calls receiveTimeout().
 test-idle-sync: elder_processor.o elder-plugins
 	dmd -Isrc -I$(ELDER_DIR)/source -J$(ELDER_DIR)/cpp -i src/idle_sync_test.d src/mbsapi/*.c \
-		$(ELDER_DIR)/source/elder/parameter_store.d $(ELDER_DIR)/source/elder/event_injector.d \
+		$(ELDER_DIR)/source/elder/parameter_store.d $(ELDER_DIR)/source/elder/event_injector.d $(ELDER_DIR)/source/elder/log_sink.d \
 		elder_processor.o -L-lstdc++ -of=/tmp/elder_idle_sync_test
 	/tmp/elder_idle_sync_test
 
