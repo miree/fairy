@@ -5,9 +5,20 @@ DC=ldc  # LDC on Arch Linux
 #DC=ldc2 # LDC on Debian Linux
 #DC=dmd
 
-# Replace -L with -L-L and -l with -L-l in pkg-config output 
+# Replace -L with -L-L and -l with -L-l in pkg-config output
 # (all linker arguments start with -L for the D compilers LDC or DMD)
+# elderpt-0.1 belongs to the ORIGINAL elderpt project - only the
+# `fairy`/`cli-dmd` targets above need it (they're built with
+# --d-version=elderpt and actually link libelderpt). The
+# fairy-elder* targets below use their own ELDER_LD_FLAGS instead:
+# built with --d-version=elder, ALL of fairy's version(elderpt) code
+# blocks are excluded from compilation, so the resulting binary
+# carries no libelderpt reference at all (ldd it) - and machines
+# installing elder (this project) without the original elderpt
+# installed must not get a "Package elderpt-0.1 was not found"
+# pkg-config error from `make install-all`.
 LD_FLAGS = `pkg-config --libs elderpt-0.1 gsl | sed -e 's/-L/-L-L/g' | sed -e 's/-l/-L-l/g'`
+ELDER_LD_FLAGS = `pkg-config --libs gsl | sed -e 's/-L/-L-L/g' | sed -e 's/-l/-L-l/g'`
 
 # for some reason the --cflags of gtkd-3 pkg-config return -pthread. filter it out!
 CFLAGS = `pkg-config --cflags gtkd-3 | sed -e 's/-pthread/ /'` \
@@ -49,7 +60,7 @@ elder-plugins:
 fairy-elder: src/*.d src/mbsapi/*.c elder_processor.o elder-plugins
 	dmd -Isrc -I$(ELDER_DIR)/source -J$(ELDER_DIR)/cpp -i src/app.d src/mbsapi/*.c elder_processor.o \
 		$(ELDER_DIR)/source/elder/parameter_store.d $(ELDER_DIR)/source/elder/event_injector.d \
-		-of=fairy-elder -version=elder -L--export-dynamic -L-lstdc++ -L-ldl $(LD_FLAGS)
+		-of=fairy-elder -version=elder -L--export-dynamic -L-lstdc++ -L-ldl $(ELDER_LD_FLAGS)
 
 # Same as fairy-elder, but with the real GTK3 GUI backend - MUST use
 # $(DC) (ldc), never dmd: the system libgtkd-3.so (pulled in via
@@ -61,7 +72,7 @@ fairy-elder: src/*.d src/mbsapi/*.c elder_processor.o elder-plugins
 fairy-elder-gtk3: src/*.d src/mbsapi/*.c elder_processor.o elder-plugins
 	$(DC) -Isrc -I$(ELDER_DIR)/source -J$(ELDER_DIR)/cpp -i src/app.d src/mbsapi/*.c elder_processor.o \
 		$(ELDER_DIR)/source/elder/parameter_store.d $(ELDER_DIR)/source/elder/event_injector.d \
-		-of=fairy-elder-gtk3 --d-version=gtk3 --d-version=elder -L--export-dynamic -L-lstdc++ -L-ldl $(LD_FLAGS) $(CFLAGS)
+		-of=fairy-elder-gtk3 --d-version=gtk3 --d-version=elder -L--export-dynamic -L-lstdc++ -L-ldl $(ELDER_LD_FLAGS) $(CFLAGS)
 
 ###############################################################################
 ####  targets below are for unittesting
