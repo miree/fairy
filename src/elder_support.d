@@ -375,6 +375,119 @@ extern(C) void elderConditionPolygonGetBounds(int handle, double* outPoints)
 	}
 }
 
+// --- the Threshold-condition quarter - no elderpt equivalent at all
+// (elder.processor's own ConditionKind::Threshold doc comment: no
+// elderpt original). Realized as an ordinary fairy `value.Value`
+// marker (the same draggable line item the UI's own "value" console
+// command creates - ui.d's own value()) rather than a dedicated Gate
+// class, since a Threshold condition IS exactly that: one draggable
+// line at a single level, nothing like a two-sided Gate1D's own
+// min/max pair.
+//
+// dimension defaults to 1 (y-axis, a HORIZONTAL line) - deliberately
+// NOT Gate1D's own x-axis convention above. The motivating use case
+// (ConditionKind's own doc comment: an oscilloscope-like waveform
+// trigger) plots a waveform with time on x and amplitude on y; the
+// trigger level is a level the AMPLITUDE crosses, so it belongs on
+// the y-axis, spanning the full x-range - exactly what
+// ValueVisualizer.draw()'s own dimension==1 branch already draws.
+//
+// edge has no dedicated widget of its own - Value's own Data struct
+// (value.d) has only {dimension, value, text}, and growing a third,
+// generically-reused item type just for this one condition kind
+// would be the wrong layering (ConditionKind::Threshold's own "why"
+// is specific to elder, not to fairy's own generic marker). Instead,
+// `text` - already an ordinary @EDITABLE string, already drawn right
+// next to the line (ValueVisualizer.draw()) - doubles as the edge
+// control: "rising", "falling", or "rising or falling", editable the
+// exact same way any other Value's label is (the properties window's
+// own generic string-field widget), and read back by
+// elderConditionThresholdGetBounds() below as 1.0/-1.0/0.0
+// respectively (elder's own Processor::conditionValid() convention -
+// ConditionKind's own doc comment in processor.hpp). This is NOT the
+// condition's own display NAME (that's `msg.name`, handled by
+// fairy.d's own add_item() exactly like every other condition
+// quarter - a Value's session identity and its on-canvas text label
+// are already two separate things, ui.d's own value() command's
+// `text` parameter is this same label).
+// Renamed on import: this module already has elder.processor's own
+// (unrelated) Value in scope - the {whole,frac} precise-number ABI
+// struct every ordinary channel carries (`import elder.processor :
+// ..., Value;` at the top of this file) - so fairy's own value.Value
+// needs a distinct local name to avoid colliding with it.
+import value : ValueMarker = Value;
+
+ValueMarker[] elder_conditions_threshold;
+struct MsgConditionThresholdCreate {
+	string name;
+	shared ValueMarker val;
+}
+
+//! Elder's own three edge kinds (1.0/-1.0/0.0 - ConditionKind's own
+//! doc comment in processor.hpp), as the label shown right next to
+//! the line AND the editable text this quarter reads edge back from.
+private string edgeText(double edge)
+{
+	if (edge < 0.0) return "falling";
+	if (edge > 0.0) return "rising";
+	return "rising or falling";
+}
+
+extern(C) int elderConditionThresholdCreate(const char* name, int histHandle, double initialLevel, double initialEdge)
+{
+	import std.conv : to;
+	int handle = cast(int) elder_conditions_threshold.length;
+	string itemname = name.to!string;
+	elder_conditions_threshold ~= new ValueMarker(initialLevel, 1, edgeText(initialEdge));
+	main_thread.send(MsgConditionThresholdCreate(itemname, cast(shared ValueMarker) elder_conditions_threshold[handle]));
+	return handle;
+}
+
+//! `text` (trimmed of plain spaces/tabs, compared ASCII-case-
+//! insensitively) against each of edgeText()'s own three labels, with
+//! no allocation - the @nogc contract elder.viz_connector.
+//! VizConnector's own conditionThresholdGetBounds function pointer
+//! requires (same as every other *GetBounds in this module) rules out
+//! std.string's own strip()/toLower() (allocate for a non-ASCII
+//! string). Falls back to 1.0 ("rising") for anything that isn't
+//! exactly "falling" or "rising or falling" once trimmed/case-folded
+//! - including "rising" itself, and any text a user typed that isn't
+//! one of the three recognized labels - matching elder's own numeric
+//! default edge (processor.cpp's own defaultConditionValues(), {0.5,
+//! 1.0}).
+private double parseEdgeText(string text) @nogc @safe pure nothrow
+{
+	import std.ascii : asciiToLower = toLower;
+	size_t b = 0, e = text.length;
+	while (b < e && (text[b] == ' ' || text[b] == '\t')) b++;
+	while (e > b && (text[e - 1] == ' ' || text[e - 1] == '\t')) e--;
+
+	bool equalsCI(string word) @nogc @safe pure nothrow
+	{
+		if (e - b != word.length)
+			return false;
+		foreach (i; 0 .. word.length)
+			if (asciiToLower(text[b + i]) != word[i])
+				return false;
+		return true;
+	}
+
+	if (equalsCI("falling")) return -1.0;
+	if (equalsCI("rising or falling")) return 0.0;
+	return 1.0;
+}
+
+//! Same read-back role as elderCondition1dGetBounds() above: `value`
+//! is the line's own current (possibly just-dragged) position; edge
+//! is parsed back out of `text` via parseEdgeText() above.
+extern(C) void elderConditionThresholdGetBounds(int handle, double* outLevel, double* outEdge) @nogc
+{
+	if (handle < 0 || handle >= elder_conditions_threshold.length)
+		return;
+	*outLevel = elder_conditions_threshold[handle].data.value;
+	*outEdge = parseEdgeText(elder_conditions_threshold[handle].data.text);
+}
+
 struct MsgPause {}
 struct MsgContinue {}
 struct MsgStop {}
@@ -719,6 +832,8 @@ private void runElderGuarded(Tid main_thread_tid, string config_filename, const 
 	connector.conditionPolygonCreate = &elderConditionPolygonCreate;
 	connector.conditionPolygonPointCount = &elderConditionPolygonPointCount;
 	connector.conditionPolygonGetBounds = &elderConditionPolygonGetBounds;
+	connector.conditionThresholdCreate = &elderConditionThresholdCreate;
+	connector.conditionThresholdGetBounds = &elderConditionThresholdGetBounds;
 	registerVizConnector(connector);
 	scope(exit) unregisterVizConnector();
 
@@ -1057,4 +1172,52 @@ unittest
 	// "unknown" - matching VizConnector.conditionPolygonPointCount's
 	// own documented sentinel), not a crash
 	assert(elderConditionPolygonPointCount(9999) == -1);
+
+	// the Threshold quarter - realized as an ordinary value.Value
+	// marker, not a dedicated Gate class (this module's own doc
+	// comment on elder_conditions_threshold has the full "why").
+	// edge=1.0 ("rising") at creation must produce the "rising" text label.
+	int condThresh = elderConditionThresholdCreate("threshgate1\0".ptr, h2d, 0.5, 1.0);
+	auto createdThresh = receiveOnly!MsgConditionThresholdCreate();
+	assert(createdThresh.name == "threshgate1");
+	auto threshVal = cast(ValueMarker) createdThresh.val;
+	assert(threshVal.data.value == 0.5 && threshVal.data.dimension == 1,
+		"expected a Threshold condition's Value to default to the y-axis (dimension 1), per the project discussion");
+	assert(threshVal.data.text == "rising");
+
+	// simulate the user dragging the line - elderConditionThresholdGetBounds()
+	// (what elder.engine's own fillHistogramsAndSyncConditions() calls
+	// every processor pass) must read the NEW level back, with edge
+	// unchanged ("rising" -> 1.0)
+	threshVal.data.value = 0.75;
+	double level, edge;
+	elderConditionThresholdGetBounds(condThresh, &level, &edge);
+	assert(level == 0.75 && edge == 1.0);
+
+	// simulate the user editing the text label (the properties
+	// window's own generic string-field widget - no dedicated edge
+	// widget exists) to "falling", including surrounding whitespace
+	// and mixed case, both of which parseEdgeText() must tolerate
+	threshVal.data.text = "  Falling  ";
+	elderConditionThresholdGetBounds(condThresh, &level, &edge);
+	assert(level == 0.75 && edge == -1.0, "expected \"  Falling  \" to parse as edge=falling (-1.0)");
+
+	// and to "rising or falling" (the third of elder's own three edge
+	// kinds - edge=0.0)
+	threshVal.data.text = "Rising Or Falling";
+	elderConditionThresholdGetBounds(condThresh, &level, &edge);
+	assert(edge == 0.0, "expected \"Rising Or Falling\" to parse as edge=rising-or-falling (0.0)");
+
+	// any text that ISN'T exactly one of the three recognized labels
+	// (once trimmed/case-folded) must fall back to 1.0 ("rising") -
+	// matching elder's own numeric default edge (processor.cpp's own
+	// defaultConditionValues(), {0.5, 1.0})
+	threshVal.data.text = "something else entirely";
+	elderConditionThresholdGetBounds(condThresh, &level, &edge);
+	assert(edge == 1.0, "expected any unrecognized text to fall back to edge=rising");
+
+	// an out-of-range handle must be a no-op, not a crash
+	level = -1.0; edge = -1.0;
+	elderConditionThresholdGetBounds(9999, &level, &edge);
+	assert(level == -1.0 && edge == -1.0); // untouched
 }

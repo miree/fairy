@@ -620,6 +620,12 @@ version (elder) {
 		fairy.session.add_item(msg.name, cast(PolyGate)msg.gate, NameCollisionPolicy.replace);
 	}
 
+	@trusted
+	void handle_elder_MsgConditionThresholdCreate(MsgConditionThresholdCreate msg) {
+		import item, value;
+		fairy.session.add_item(msg.name, cast(Value)msg.val, NameCollisionPolicy.replace);
+	}
+
 }
 
 version(alsa) {
@@ -675,7 +681,8 @@ bool iterate(uint timeout_ms) {
 			&handle_elder_MsgHist2dSetBins,
 			&handle_elder_MsgCondition1DCreate,
 			&handle_elder_MsgCondition2DCreate,
-			&handle_elder_MsgConditionPolygonCreate
+			&handle_elder_MsgConditionPolygonCreate,
+			&handle_elder_MsgConditionThresholdCreate
 		)) {}
 	}
 	version(alsa) {
