@@ -1044,12 +1044,25 @@ public:
 		return funct.expr.e.eval(funct.data.parameters);
 	}
 
+	// In logscale, a non-positive sample has no real log() value - Transform.log()'s
+	// own fallback for that case (no explicit xmin given) returns ITS OWN CURRENT
+	// `min` field, not a fixed sentinel. Folding that straight into a min/max
+	// reduction that then gets written back into the SAME transform (graphics.d's
+	// autoscale block, after apply_margin() pushes it even further out) turns one
+	// non-positive sample into a feedback loop: each redraw reads the axis's own
+	// current minimum, treats it as real data, margins it outward, and stores the
+	// result as the new minimum - an unbounded drift triggered by every mouse-move
+	// redraw over an interactive function. Fixed the same way xydata.d's own
+	// get_bottomtop_in_leftright() already excludes non-positive data from a
+	// logscale fit: skip any sample that has no real log() value instead of
+	// letting it fall back to the transform's own (self-referential) state.
 	override bool get_bottomtop_in_leftright(out double[2] bt, in double[2] lr, in Transform[3] t, bool zoom = false) {
 		import std.algorithm;
 		const points = 1000;
 		double ymin, ymax;
 		if (("x" in funct.expr.param_index_lookup) is null) {
 			double y = funct.expr.e.eval(funct.data.parameters);
+			if (t[1].logscale && y <= 0) return false;
 			bt[0] = t[1].log(y);
 			bt[1] = t[1].log(y);
 			return true;
@@ -1059,6 +1072,7 @@ public:
 			double x = t[0].exp(lr[0]+i*(lr[1]-lr[0])/points);
 			funct.data.parameters[x_idx] = x;
 			double y = funct.expr.e.eval(funct.data.parameters);
+			if (t[1].logscale && y <= 0) continue; // no real log() value - exclude, don't fall back
 			if (ymin is double.init) ymin = t[1].log(y);
 			if (ymax is double.init) ymax = t[1].log(y);
 			ymin = min(ymin,t[1].log(y));
@@ -1172,4 +1186,57 @@ public:
 
 
 
+}
+
+// Regression test for the logscale autoscale feedback loop (project discussion):
+// Transform.log()'s own fallback for a non-positive value, with no explicit xmin
+// given, returns the transform's OWN CURRENT min - a value get_bottomtop_in_
+// leftright() must never fold back into its own min/max reduction, since
+// graphics.d's autoscale block writes that reduction straight back into the SAME
+// transform (after widening it outward via apply_margin()). Before the fix above,
+// a function with no positive sample anywhere in the displayed x-range reported
+// bt[0]==bt[1]==t[1].min exactly - which, fed through apply_margin()+set_minmax()
+// on every redraw (every mouse-move over an interactive function triggers one),
+// drifted the y-axis minimum toward -infinity, faster each time as the margin
+// width itself grew. It must now report false (nothing real to autoscale
+// against) instead.
+unittest
+{
+	import transform;
+	auto f = new Function("-x-1", ["x": 0.0], "", "", [], [], false, false);
+	auto vis = new FunctionVisualizer(f);
+
+	Transform[3] t;
+	t[0].set_minmax(0.0, 1.0);
+	t[1].set_minmax(1.0, 10.0);
+	t[1].logscale = true;
+
+	double[2] bt;
+	bool ok = vis.get_bottomtop_in_leftright(bt, [t[0].min, t[0].max], t);
+	assert(!ok, "a function with no positive samples anywhere in range must report no content, " ~
+		"not fall back to the axis's own current min");
+}
+
+// The mixed-sign case: only the non-positive HALF of the sampled range must be
+// excluded - the remaining positive samples must still contribute normally, so
+// this must NOT degrade into "bail out whenever ANY sample is non-positive".
+unittest
+{
+	import transform;
+	import std.math : log;
+	auto f = new Function("x-0.3", ["x": 0.0], "", "", [], [], false, false);
+	auto vis = new FunctionVisualizer(f);
+
+	Transform[3] t;
+	t[0].set_minmax(0.0, 1.0);
+	t[1].set_minmax(1.0, 10.0);
+	t[1].logscale = true;
+
+	double[2] bt;
+	bool ok = vis.get_bottomtop_in_leftright(bt, [t[0].min, t[0].max], t);
+	assert(ok, "a function with SOME positive samples must still report content");
+	// x-0.3 is increasing, so the top comes from the last sample (x=1, y=0.7) -
+	// the real log() value, unaffected by the excluded negative half
+	assert(bt[1] == log(0.7),
+		"expected the top to be the real sample's log value, not shifted by the excluded negative half");
 }
