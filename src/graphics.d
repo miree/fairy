@@ -1287,7 +1287,7 @@ struct CanvasPainter {
 		if (dx) {
 			double amount = dx*(ctrl?0.02:0.2)*canvas.width/canvas.columns;
 			//writeln("amount=", amount);
-			canvas.transform[0].translate_one_step(mouse_pos_x, canvas.columns, canvas.width, mouse_pos_x+amount);
+			canvas.transform[0].translate_one_step(mouse_pos_x, canvas.columns, canvas.width, mouse_pos_x-amount);
 		}
 		if (dy) {
 
