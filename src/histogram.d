@@ -2790,9 +2790,23 @@ public:
 				while(cast(int)width/xdepth) {
 					ulong deltaxoffset = cast(int)width/xdepth;
 					foreach(ulong x; 0..deltaxoffset) {
-						auto rgb_data_idx = (yoffset    +y    )*stride + (xoffset+x);
-						auto source1_idx  = (old_yoffset+y*2  )*stride + (old_xoffset+x*2);
-						auto source2_idx  = (old_yoffset+y*2+1)*stride + (old_xoffset+x*2+1);
+						// Source from THIS row's own already-y-reduced data (written just above,
+						// at row yoffset+y, full width) and average adjacent x-pairs from it --
+						// exactly the same x-chain pattern the pure-x mipmap loop above uses on
+						// raw rows. This is a true 4-pixel box average via two 2-pixel averages
+						// (y-pair, then x-pair of the result), not a 2-pixel diagonal sample.
+						//
+						// The previous version sampled one TOP-LEFT and one BOTTOM-RIGHT corner
+						// of each 2x2 source block directly ((old_yoffset+y*2, old_xoffset+x*2)
+						// and (old_yoffset+y*2+1, old_xoffset+x*2+1)), silently ignoring the
+						// TOP-RIGHT/BOTTOM-LEFT corners entirely. A single-pixel-wide anti-
+						// diagonal line (populating exactly those two ignored corners) vanished
+						// completely in this "diagonal" (both x and y reduced) mipmap level,
+						// while a main-diagonal line (TL/BR) happened to survive -- matching the
+						// reported "every 2nd mipmap is fine" symptom exactly.
+						auto rgb_data_idx = (yoffset+y)*stride + (xoffset+x);
+						auto source1_idx  = (yoffset+y)*stride + (old_xoffset+x*2);
+						auto source2_idx  = (yoffset+y)*stride + (old_xoffset+x*2+1);
 
 						*cast(uint*)&log_rgb_data[cast(uint)rgb_data_idx] = ((0xfefefefeL & log_rgb_data[cast(uint)source1_idx])+
 						                                                     (0xfefefefeL & log_rgb_data[cast(uint)source2_idx]))>>1;
