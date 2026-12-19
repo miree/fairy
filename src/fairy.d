@@ -531,12 +531,12 @@ version (elderpt) {
 		}
 	}
 	@trusted
-	void handle_elderpt_MsgHist1dCreate(MsgHist1dCreate msg) {
+	void handle_elderpt_MsgHist1dCreate(elderpt.MsgHist1dCreate msg) {
 		import item, histogram;
 		fairy.session.add_item(msg.name, cast(Hist1)msg.hist, NameCollisionPolicy.replace);
 	}
 	@trusted
-	void handle_elderpt_MsgHist2dCreate(MsgHist2dCreate msg) {
+	void handle_elderpt_MsgHist2dCreate(elderpt.MsgHist2dCreate msg) {
 		import item, histogram;
 		fairy.session.add_item(msg.name, cast(Hist2)msg.hist, NameCollisionPolicy.replace);
 	}
@@ -573,13 +573,13 @@ version (elder) {
 	}
 
 	@trusted
-	void handle_elder_MsgHist1dCreate(MsgHist1dCreate msg) {
+	void handle_elder_MsgHist1dCreate(elder_support.MsgHist1dCreate msg) {
 		import item, histogram;
 		fairy.session.add_item(msg.name, cast(Hist1)msg.hist, NameCollisionPolicy.replace);
 	}
 
 	@trusted
-	void handle_elder_MsgHist2dCreate(MsgHist2dCreate msg) {
+	void handle_elder_MsgHist2dCreate(elder_support.MsgHist2dCreate msg) {
 		import item, histogram;
 		fairy.session.add_item(msg.name, cast(Hist2)msg.hist, NameCollisionPolicy.replace);
 	}
