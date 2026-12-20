@@ -2025,6 +2025,17 @@ struct MyItemView {
 			auto left  = main_window.canvas.transform[0].min;
 			auto right = main_window.canvas.transform[0].max;
 			ui.value(markername, 0.5*(left+right), 'x', markername);
+
+			// Make the new marker immediately visible in the tree, instead of
+			// relying solely on addItem()'s own debounced refresh (up to
+			// 250ms late, or a no-op if this parent row's lazily-created
+			// child list was already built before the marker existed and
+			// never gets touched again on its own) - and expand the parent
+			// row so the user isn't left hunting for a newly-appeared,
+			// still-collapsed expander arrow.
+			auto node = main_window.item_view.root_node.find_node("fairy/"~fullname);
+			if (node !is null) node.expanded = true;
+			main_window.item_view.recompute_filter_visibility();
 			break;
 		}
 	}
