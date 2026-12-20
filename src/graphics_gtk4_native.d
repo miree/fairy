@@ -2077,6 +2077,7 @@ class ElderWindow
 	}
 
 	GtkWindow*                window;
+	GtkHeaderBar*             header_bar;
 	GtkEventControllerKey*    key_controller;
 	GtkEntry*                 config_file_entry;
 	GtkButton*                config_file_choose_button;
@@ -2105,6 +2106,23 @@ class ElderWindow
 		window = cast(GtkWindow*)gtk_application_window_new(application);
 		gtk_window_set_title(window, "Elder".toStringz);
 		gtk_window_set_default_size(window, 100, 100);
+
+		// Give this window its own GtkHeaderBar, same as MainWindow's
+		// own windows - client-side decoration, so the window manager
+		// draws no titlebar/border of its own around it. Pragmatic
+		// fix for the position-restore offset: the X11 position
+		// workaround below (set_window_position(), shared with
+		// MainWindow) has no public API to account for a window
+		// manager's own decoration size, and MainWindow's windows
+		// only ever worked with this workaround because CSD leaves
+		// them with no WM-drawn frame to be off by in the first
+		// place - so matching that here (instead of trying to
+		// compensate for an arbitrary WM's own frame extents) sidesteps
+		// the problem entirely.
+		header_bar = cast(GtkHeaderBar*)gtk_header_bar_new();
+		gtk_header_bar_set_title_widget(header_bar, gtk_label_new("Elder".toStringz));
+		gtk_header_bar_set_show_title_buttons(header_bar, true);
+		gtk_window_set_titlebar(window, cast(GtkWidget*)header_bar);
 		// Hidden, not destroyed, on close - same convention
 		// MainWindow's own windows use - so instance's own "hide"
 		// handler below (which drops the singleton, matching
