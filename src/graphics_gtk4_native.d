@@ -993,15 +993,39 @@ struct MyItemView {
 		}
 
 
-		// clear the string list
-		gtk_string_list_splice(string_list, 
-			                   0, g_list_model_get_n_items(cast(GListModel*)string_list),
-			                   null);
-		// refill the string list, skipping anything recompute_filter_visibility()
-		// decided isn't visible under the current filter bar state
+		// Compute the desired top-level list (sorted, skipping anything
+		// recompute_filter_visibility() decided isn't visible) and compare
+		// it against what's already in string_list before touching
+		// anything. Clearing and re-appending unconditionally would tear
+		// down and recreate every top-level row's own widget (each
+		// gtk_string_list_append() makes a brand new GtkStringObject, so
+		// GtkTreeListModel treats even an unchanged name as a new row,
+		// re-running signal_list_item_factory_bind() for it) - visible as
+		// every top-level row's checkbox flickering, even ones this
+		// particular change had nothing to do with (e.g. toggling a
+		// nested item's "shown" checkbox calls this via
+		// tree_view_checkbutton_toggle(), which has no reason to touch any
+		// *unrelated* top-level row at all).
+		import std.conv;
+		string[] desired;
 		foreach (child_name; root_node.children.byKey.array.sort) {
 			if (root_node.children[child_name].filtered_out) continue;
-			gtk_string_list_append(string_list, root_node.children[child_name].fullname.toStringz);
+			desired ~= root_node.children[child_name].fullname;
+		}
+		bool unchanged = (g_list_model_get_n_items(cast(GListModel*)string_list) == desired.length);
+		if (unchanged) {
+			foreach (i, name; desired) {
+				auto str_obj = cast(GtkStringObject*)g_list_model_get_item(cast(GListModel*)string_list, cast(uint)i);
+				bool matches = gtk_string_object_get_string(str_obj).to!string == name;
+				g_object_unref(str_obj);
+				if (!matches) { unchanged = false; break; }
+			}
+		}
+		if (!unchanged) {
+			gtk_string_list_splice(string_list,
+				                   0, g_list_model_get_n_items(cast(GListModel*)string_list),
+				                   null);
+			foreach (name; desired) gtk_string_list_append(string_list, name.toStringz);
 		}
 
 		// apply the expansion state (iterate over all items in the list)
@@ -2319,13 +2343,25 @@ struct MyItemView {
 	void sync_with_canvas(CanvasProperties *canvas) {
 		foreach(list_item, ref rowdata; treeview_row_data) {
 			import std.algorithm;
-			string item_name = rowdata.fullname[6..$]~'/';
-			bool do_check = false; // if only one of the children is not checked set this to false
-			// set of all children of fullname in session
-			auto n_in_session = session.items.byKey.filter!(itemname=>itemname.startsWith(item_name) || itemname == item_name[0..$-1]).count;
-			// set of all children of fullname in canvas
-			auto n_in_canvas = main_window.canvas.itemnames.filter!(itemname=>itemname.startsWith(item_name) || itemname == item_name[0..$-1]).count;
-			if (n_in_canvas && n_in_canvas == n_in_session) do_check = true;
+			string itemname = rowdata.fullname[6..$];
+			bool do_check;
+			if (session.items.byKey.canFind(itemname)) {
+				// A row can be BOTH an item and a folder (e.g. a Hist2 that
+				// also has gate/projection items nested under it) -
+				// graphics_gtk.d's own fix_parent_checkboxes() only ever
+				// aggregates a parent's checkbox from its children when the
+				// parent is NOT itself an item, for exactly this reason:
+				// this row's own shown state is independent of its
+				// children's, so reflect only that, never an aggregate.
+				do_check = main_window.canvas.itemnames.canFind(itemname);
+			} else {
+				string item_name = itemname~'/';
+				// set of all children of fullname in session
+				auto n_in_session = session.items.byKey.filter!(n=>n.startsWith(item_name)).count;
+				// set of all children of fullname in canvas
+				auto n_in_canvas = main_window.canvas.itemnames.filter!(n=>n.startsWith(item_name)).count;
+				do_check = (n_in_canvas > 0 && n_in_canvas == n_in_session);
+			}
 			g_signal_handler_disconnect(cast(GObject*)rowdata.checkbutton, rowdata.signal_checked);
 			gtk_check_button_set_active(rowdata.checkbutton, do_check);
 			rowdata.signal_checked = g_signal_connect(rowdata.checkbutton, "toggled", &tree_view_checkbutton_toggle, cast(void*)rowdata);
@@ -2341,10 +2377,20 @@ struct MyItemView {
 	}
 
 	extern(C) static void tree_view_checkbutton_toggle(GtkCheckButton* self, gpointer user_data) {
-		import fairy,ui;
+		import fairy,ui, std.algorithm;
 		TreeViewRowData data = cast(TreeViewRowData)user_data;
 		auto itemname = data.fullname[6..$];
-		ui.show(itemname, data.main_window.name, gtk_check_button_get_active(self)?"all":"none");
+		bool checked = gtk_check_button_get_active(self) ? true : false;
+		// Only cascade to descendants ("all"/"none") when this row is a pure
+		// folder, same as graphics_gtk.d's own switch_iter()/toggle_item_checkbox()
+		// ("only recurse for non-items") - a row that's itself a real item
+		// (e.g. a Hist2 that also has gate/projection items nested under
+		// it) toggles only its own shown state, independent of its children.
+		if (session.items.byKey.canFind(itemname)) {
+			ui.show(itemname, data.main_window.name, checked?"true":"false");
+		} else {
+			ui.show(itemname, data.main_window.name, checked?"all":"none");
+		}
 		data.main_window.item_view.recompute_filter_visibility(); // the "shown" filter depends on canvas.itemnames, which may have just changed
 	}
 
@@ -2382,13 +2428,23 @@ struct MyItemView {
 		gtk_tree_expander_set_hide_expander(cast(GtkTreeExpander*)expander, node.has_visible_children()?false:true);
 
 		import std.algorithm;
-		string item_name = fullname[6..$]~'/';
-		bool do_check = false; // if only one of the children is not checked set this to false
-		// set of all children of fullname in session
-		auto n_in_session = session.items.byKey.filter!(itemname=>itemname.startsWith(item_name) || itemname == item_name[0..$-1]).count;
-		// set of all children of fullname in canvas
-		auto n_in_canvas = main_window.canvas.itemnames.filter!(itemname=>itemname.startsWith(item_name) || itemname == item_name[0..$-1]).count;
-		if (n_in_canvas && n_in_canvas == n_in_session) do_check = true;
+		string itemname = fullname[6..$];
+		bool do_check;
+		if (session.items.byKey.canFind(itemname)) {
+			// A row can be BOTH an item and a folder (e.g. a Hist2 that also
+			// has gate/projection items nested under it) - same reasoning
+			// as sync_with_canvas() below: this row's own shown state is
+			// independent of its children's, so reflect only that, never
+			// an aggregate over children.
+			do_check = main_window.canvas.itemnames.canFind(itemname);
+		} else {
+			string item_name = itemname~'/';
+			// set of all children of fullname in session
+			auto n_in_session = session.items.byKey.filter!(n=>n.startsWith(item_name)).count;
+			// set of all children of fullname in canvas
+			auto n_in_canvas = main_window.canvas.itemnames.filter!(n=>n.startsWith(item_name)).count;
+			do_check = (n_in_canvas > 0 && n_in_canvas == n_in_session);
+		}
 		gtk_check_button_set_active(checkbutton, do_check);
 		//if (main_window.canvas.itemnames.canFind(fullname[6..$])) {
 		//	gtk_check_button_set_active(checkbutton, true);
