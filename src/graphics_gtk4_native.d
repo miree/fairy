@@ -1331,20 +1331,31 @@ struct MyPlotWidget {
 		static char[256] buffer;
 		import core.stdc.stdio;
 
-		snprintf(buffer.ptr, buffer.length, "x = %.9g", backend.mouse_pos[0]);
+		// While a selection box is being dragged, graphics.d's own
+		// show_value_selection_box() already feeds show_mouse_pos()
+		// the box's dx/dy extent instead of the absolute cursor
+		// position (same as graphics_gtk.d's own setMousePosLabel) -
+		// only the label here needs to follow suit.
+		bool selection_box = backend.painter.draw_selection_box;
+		const(char)* x_label = selection_box ? "dx = %.9g".ptr : "x = %.9g".ptr;
+		const(char)* y_label = selection_box ? "dy = %.9g".ptr : "y = %.9g".ptr;
+
+		snprintf(buffer.ptr, buffer.length, x_label, backend.mouse_pos[0]);
 		cairo_move_to(cr, 20,20);
 		cairo_show_text(cr, buffer.ptr);
-		cairo_stroke(cr);			
+		cairo_stroke(cr);
 
-		snprintf(buffer.ptr, buffer.length, "y = %.9g", backend.mouse_pos[1]);
+		snprintf(buffer.ptr, buffer.length, y_label, backend.mouse_pos[1]);
 		cairo_move_to(cr, 180,20);
 		cairo_show_text(cr, buffer.ptr);
-		cairo_stroke(cr);			
+		cairo_stroke(cr);
 
-		snprintf(buffer.ptr, buffer.length, "z = %.9g", backend.mouse_pos[2]);
-		cairo_move_to(cr, 340,20);
-		cairo_show_text(cr, buffer.ptr);
-		cairo_stroke(cr);			
+		if (!selection_box) {
+			snprintf(buffer.ptr, buffer.length, "z = %.9g", backend.mouse_pos[2]);
+			cairo_move_to(cr, 340,20);
+			cairo_show_text(cr, buffer.ptr);
+			cairo_stroke(cr);			
+		}
 
 		if (backend.mouse_value !is double.init) {
 			snprintf(buffer.ptr, buffer.length, "value = %.9g", backend.mouse_value);
