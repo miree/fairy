@@ -743,6 +743,9 @@ struct MyItemView {
 	GSimpleAction* hist2d_projection_y;
 	GSimpleAction* fit_action; // one parameterized action for every chi2/log-L fitter entry, see create_fitter() below
 	GSimpleAction* project_bg_action; // one parameterized action for the 4 background-subtracted projection entries, see hist2d_projection_bg() below
+	GSimpleAction* add_marker_action; // see create_marker() below
+	GSimpleAction* export_action; // see export_selected() below
+	GSimpleAction* integrate_action; // one parameterized action for the 3 constant/linear/quadratic-bg entries, see integrate_bg() below
 
 	GMenu*           menu;        // the menu structure
 	GtkPopoverMenu*  popup;       // the widget
@@ -1098,6 +1101,45 @@ struct MyItemView {
 		g_signal_connect(fit_action, "activate", &fit_action_activate_callback, cast(void*)main_window);
 		g_action_map_add_action(cast(GActionMap*)main_window.window, cast(GAction*)fit_action);
 
+		// Add an x-axis marker on the (single) selected row, same as
+		// graphics_gtk.d's own create_marker_submenu entry - see
+		// create_marker() below.
+		add_marker_action = cast(GSimpleAction*)g_simple_action_new("add_marker", null);
+		extern(C) static void add_marker_action_activate_callback(GSimpleAction* self, GVariant* parameter, gpointer user_data) {
+			MainWindow main_window = cast(MainWindow)user_data;
+			create_marker(main_window);
+		}
+		g_signal_connect(add_marker_action, "activate", &add_marker_action_activate_callback, cast(void*)main_window);
+		g_action_map_add_action(cast(GActionMap*)main_window.window, cast(GAction*)add_marker_action);
+
+		// Export the (single) selected Hist1Export/Hist2Export item to a
+		// text file, same as graphics_gtk.d's own export_selected() - see
+		// export_selected() below.
+		export_action = cast(GSimpleAction*)g_simple_action_new("export_selected", null);
+		extern(C) static void export_action_activate_callback(GSimpleAction* self, GVariant* parameter, gpointer user_data) {
+			MainWindow main_window = cast(MainWindow)user_data;
+			export_selected(main_window);
+		}
+		g_signal_connect(export_action, "activate", &export_action_activate_callback, cast(void*)main_window);
+		g_action_map_add_action(cast(GActionMap*)main_window.window, cast(GAction*)export_action);
+
+		// Background-fit-and-integrate a peak region of the (single)
+		// selected FitDataSource, same as graphics_gtk.d's own
+		// integrate_bg_xy(functype) - one parameterized action for the 3
+		// constant/linear/quadratic-bg entries instead of 3 separate
+		// actions, same pattern as fit_action/project_bg_action above.
+		// See integrate_bg() below.
+		integrate_action = cast(GSimpleAction*)g_simple_action_new("integrate", g_variant_type_new("s"));
+		extern(C) static void integrate_action_activate_callback(GSimpleAction* self, GVariant* parameter, gpointer user_data) {
+			MainWindow main_window = cast(MainWindow)user_data;
+			size_t len;
+			const(char)* cstr = g_variant_get_string(parameter, &len);
+			string functype = cast(string)(cstr[0..len].idup);
+			integrate_bg(main_window, functype);
+		}
+		g_signal_connect(integrate_action, "activate", &integrate_action_activate_callback, cast(void*)main_window);
+		g_action_map_add_action(cast(GActionMap*)main_window.window, cast(GAction*)integrate_action);
+
 		// build the popup menu contents
 		menu = cast(GMenu*)g_menu_new();
 		//g_menu_append(menu, "show only selected","win.show_selected");
@@ -1360,6 +1402,7 @@ struct MyItemView {
 		import std.conv;
 		bool any_fit_source = false;
 		bool any_projection_source = false;
+		bool any_exportable = false;
 		int n_selected = 0;
 		for (int i = 0; i < g_list_model_get_n_items(cast(GListModel*)main_window.item_view.treelistmodel); ++i) {
 			if (!gtk_selection_model_is_selected(cast(GtkSelectionModel*)main_window.item_view.selection_model, i)) continue;
@@ -1374,16 +1417,26 @@ struct MyItemView {
 			if (cast(FitDataSource)item_ptr.item !is null) any_fit_source = true;
 			auto proj = cast(Hist2ProjectionSource)item_ptr.item;
 			if (proj !is null && proj.projection_data_ready()) any_projection_source = true;
+			if (cast(Hist1Export)item_ptr.item !is null || cast(Hist2Export)item_ptr.item !is null) any_exportable = true;
 		}
 		bool single_selected = (n_selected == 1);
 
 		GMenu* menu = cast(GMenu*)g_menu_new();
+		if (single_selected) {
+			GMenu* add_marker_submenu = cast(GMenu*)g_menu_new();
+			g_menu_append(add_marker_submenu, "x-marker", "win.add_marker");
+			g_menu_append_submenu(menu, "add marker", cast(GMenuModel*)add_marker_submenu);
+		}
 		g_menu_append(menu, "show selected",     "win.show_all_selected");
 		g_menu_append(menu, "hide selected",     "win.hide_all_selected");
 		g_menu_append(menu, "reset selected",    "win.reset_all_selected");
 		g_menu_append(menu, "expand all",        "win.expand_all_recursive");
 		g_menu_append(menu, "remove selected",   "win.remove_all_selected");
 		g_menu_append(menu, "copy to clipboard", "win.itemname_to_clipboard");
+
+		if (single_selected && any_exportable) {
+			g_menu_append(menu, "export", "win.export_selected");
+		}
 
 		if (single_selected && any_projection_source) {
 			GMenu* projection_submenu = cast(GMenu*)g_menu_new();
@@ -1394,6 +1447,14 @@ struct MyItemView {
 			g_menu_append(projection_submenu, "project x w/ 1 background",   "win.project_bg::x_1");
 			g_menu_append(projection_submenu, "project x w/ 2 backgrounds",  "win.project_bg::x_2");
 			g_menu_append_submenu(menu, "projection", cast(GMenuModel*)projection_submenu);
+		}
+
+		if (single_selected && any_fit_source) {
+			GMenu* integrate_submenu = cast(GMenu*)g_menu_new();
+			g_menu_append(integrate_submenu, "constant-bg",  "win.integrate::constant");
+			g_menu_append(integrate_submenu, "linear-bg",    "win.integrate::linear");
+			g_menu_append(integrate_submenu, "quadratic-bg", "win.integrate::quadratic");
+			g_menu_append_submenu(menu, "integrate", cast(GMenuModel*)integrate_submenu);
 		}
 
 		if (any_fit_source) {
@@ -1418,6 +1479,177 @@ struct MyItemView {
 
 		main_window.item_view.menu = menu;
 		gtk_popover_menu_set_menu_model(main_window.item_view.popup, cast(GMenuModel*)menu);
+	}
+
+	// Creates an x-axis marker (a draggable Value item) on the first
+	// selected row, ported from graphics_gtk.d's own create_marker_submenu
+	// entry. The menu only ever shows this for a single selected row (see
+	// rebuild_popup_menu() above), but the break below matches
+	// graphics_gtk.d's own handler regardless.
+	static void create_marker(MainWindow main_window)
+	{
+		import fairy, ui;
+		import std.conv, std.algorithm;
+		for (int i = 0; i < g_list_model_get_n_items(cast(GListModel*)main_window.item_view.treelistmodel); ++i) {
+			if (!gtk_selection_model_is_selected(cast(GtkSelectionModel*)main_window.item_view.selection_model, i)) continue;
+			GtkTreeListRow* row = gtk_tree_list_model_get_row(main_window.item_view.treelistmodel, i);
+			auto str_obj  = cast(GtkStringObject*)gtk_tree_list_row_get_item(row);
+			const char* str = gtk_string_object_get_string(str_obj);
+			auto fullname = str.to!string;
+			fullname = fullname[6..$]; // strip the "fairy/" root prefix
+
+			string markername;
+			for (int k = 0; k < 100; ++k) {
+				markername = fullname~"/marker"~k.to!string;
+				if (!session.items.byKey.canFind(markername)) break;
+			}
+			auto left  = main_window.canvas.transform[0].min;
+			auto right = main_window.canvas.transform[0].max;
+			ui.value(markername, 0.5*(left+right), 'x', markername);
+			break;
+		}
+	}
+
+	// Carries the (single) selected item's name and whether it's a
+	// Hist1Export (vs. Hist2Export) across the async gap between opening
+	// the "export" file-save dialog and its "response" signal - see
+	// export_selected() below.
+	class ExportContext {
+		string fullname;
+		bool is_hist1;
+		this(string fullname_, bool is_hist1_) { fullname = fullname_; is_hist1 = is_hist1_; }
+	}
+
+	// Opens a "save as" dialog for the (single, see rebuild_popup_menu()'s
+	// any_exportable gating) selected item that is a Hist1Export or
+	// Hist2Export, then runs ui.hist1export()/hist2export() on the chosen
+	// filename - ported from graphics_gtk.d's own export_selected().
+	static void export_selected(MainWindow main_window)
+	{
+		import fairy, histogram;
+		import std.conv, std.algorithm, std.array;
+		for (int i = 0; i < g_list_model_get_n_items(cast(GListModel*)main_window.item_view.treelistmodel); ++i) {
+			if (!gtk_selection_model_is_selected(cast(GtkSelectionModel*)main_window.item_view.selection_model, i)) continue;
+			GtkTreeListRow* row = gtk_tree_list_model_get_row(main_window.item_view.treelistmodel, i);
+			auto str_obj  = cast(GtkStringObject*)gtk_tree_list_row_get_item(row);
+			const char* str = gtk_string_object_get_string(str_obj);
+			auto fullname = str.to!string;
+			fullname = fullname[6..$]; // strip the "fairy/" root prefix
+			auto item_ptr = fullname in session.items;
+			if (item_ptr is null) continue;
+			auto h1 = cast(Hist1Export)item_ptr.item;
+			auto h2 = cast(Hist2Export)item_ptr.item;
+			if (h1 is null && h2 is null) continue;
+
+			GtkWidget* dialog = gtk_file_chooser_dialog_new(("export " ~ fullname).toStringz, main_window.window,
+				GTK_FILE_CHOOSER_ACTION_SAVE, "Save", GTK_RESPONSE_ACCEPT, null);
+			gtk_file_chooser_set_create_folders(cast(GtkFileChooser*)dialog, true);
+			gtk_file_chooser_set_current_name(cast(GtkFileChooser*)dialog, (fullname.split('/').back ~ ".dat").toStringz);
+
+			extern(C) static void export_dialog_response_callback(GtkDialog* dialog, int response, gpointer user_data) {
+				auto ctx = cast(ExportContext)user_data;
+				if (response == GTK_RESPONSE_ACCEPT) {
+					auto chooser = cast(GtkFileChooser*)dialog;
+					GFile* file = gtk_file_chooser_get_file(chooser);
+					import std.conv, std.file, std.string;
+					string filename = g_file_get_path(file).to!string;
+					g_object_unref(file);
+					// a chosen path under cwd is kept relative, so the exported file
+					// doesn't end up nested under a top-level "/" folder if ever
+					// re-imported into the item view.
+					filename = filename.chompPrefix(getcwd()~"/");
+					import fairy, ui, std.stdio;
+					if (fairy.session.items.byKey.canFind(ctx.fullname)) {
+						try {
+							if (ctx.is_hist1) ui.hist1export(ctx.fullname, filename);
+							else              ui.hist2export(ctx.fullname, filename);
+						} catch (Exception e) {
+							writeln("export failed for ", ctx.fullname, ": ", e.msg);
+						}
+					}
+				}
+				gtk_window_destroy(cast(GtkWindow*)dialog);
+			}
+			auto ctx = new ExportContext(fullname, h1 !is null);
+			gtk_window_present(cast(GtkWindow*)dialog);
+			g_signal_connect(dialog, "response", &export_dialog_response_callback, cast(void*)ctx);
+			break; // only reachable with exactly one exportable item selected, see rebuild_popup_menu()
+		}
+	}
+
+	// Creates a peak gate + 2 background gates (positioned exactly like
+	// hist2d_projection_bg()'s own n_backgrounds==2 case, but always along
+	// x since this works on a 1D FitDataSource, not a 2D histogram -
+	// there's only one axis), a background-fit Function of the given shape
+	// (no handles, start parameters 1/0/0 for the constant/linear/
+	// quadratic coefficients), and a Hist1Integral tying them together,
+	// then shows all of it in the *current* window - ported from
+	// graphics_gtk.d's own integrate_bg_xy(functype).
+	static void integrate_bg(MainWindow main_window, string functype)
+	{
+		import fairy, ui, cmdline, histogram, gate, functions;
+		import std.conv, std.algorithm, std.array, std.math;
+		for (int i = 0; i < g_list_model_get_n_items(cast(GListModel*)main_window.item_view.treelistmodel); ++i) {
+			GtkTreeListRow* row = gtk_tree_list_model_get_row(main_window.item_view.treelistmodel, i);
+			if (!gtk_selection_model_is_selected(cast(GtkSelectionModel*)main_window.item_view.selection_model, i)) continue;
+			auto str_obj  = cast(GtkStringObject*)gtk_tree_list_row_get_item(row);
+			const char* str = gtk_string_object_get_string(str_obj);
+			auto fullname = str.to!string;
+			fullname = fullname[6..$]; // strip the "fairy/" root prefix
+			if (!session.items.byKey.canFind(fullname)) continue;
+			auto source = cast(FitDataSource)session.items[fullname].item;
+			if (source is null) continue;
+
+			string fitname;
+			for (int k = 0;; ++k) {
+				fitname = "_integral_" ~ functype ~ "_" ~ k.to!string;
+				if (!(fullname~fitname~"/peak" in session.items)) break;
+			}
+			auto peak_gatename = fullname ~ fitname ~ "/peak";
+			auto bgname1       = fullname ~ fitname ~ "/bg1";
+			auto bgname2       = fullname ~ fitname ~ "/bg2";
+			auto funcname      = fullname ~ fitname ~ "/function";
+			auto integname     = fullname ~ fitname ~ "/integral";
+
+			auto left  = main_window.canvas.transform[0].min;
+			auto right = main_window.canvas.transform[0].max;
+			auto w = right-left;
+			left += 3*w/8;
+			right -= 3*w/8;
+			if (main_window.canvas.transform[0].logscale) { left = exp(left); right = exp(right); }
+			double width = right-left;
+			double gap = width/4;
+
+			string function_definition, parameter_definition;
+			if (functype == "constant") {
+				// "+0*x" (not a bare "a") so "x" is still a registered parameter -
+				// Function.fit() looks up its index unconditionally, and would throw
+				// if "x" never appeared in the expression at all. The literal 0
+				// coefficient (not a fit parameter) keeps the function genuinely
+				// constant.
+				function_definition = "a+0*x";
+				parameter_definition = "[\"a=1\"]";
+			} else if (functype == "linear") {
+				function_definition = "a+b*x";
+				parameter_definition = "[\"a=1\",\"b=0\"]";
+			} else { // quadratic
+				function_definition = "a+b*x+c*x*x";
+				parameter_definition = "[\"a=1\",\"b=0\",\"c=0\"]";
+			}
+
+			string command =
+				"gate1d "~peak_gatename~" "~left.to!string~" "~right.to!string~" x false\n"~
+				"gate1d "~bgname1~" "~(left-gap-width).to!string~" "~(left-gap).to!string~" x true\n"~
+				"gate1d "~bgname2~" "~(right+gap).to!string~" "~(right+gap+width).to!string~" x true\n"~
+				"funct "~funcname~" "~function_definition~" "~parameter_definition~"\n"~
+				"hist1integral "~integname~" "~fullname~" "~funcname~" "~peak_gatename~" [\""~bgname1~"\",\""~bgname2~"\"]\n"~
+				"show      "~peak_gatename~" "~main_window.name ~ "\n" ~
+				"show      "~bgname1~" "~main_window.name ~ "\n" ~
+				"show      "~bgname2~" "~main_window.name ~ "\n" ~
+				"show      "~funcname~" "~main_window.name ~ "\n" ~
+				"show      "~integname~" "~main_window.name;
+			thisTid.send(cmdline.Command(command, thisTid));
+		}
 	}
 
 	// Background-subtracted 2D->1D projection, ported from graphics_gtk.d's
