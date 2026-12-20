@@ -1369,8 +1369,18 @@ class Hist2Projection : Visual, Hist1Export, FitDataSource, Item, HasProperties 
 		auto hist2_ptr = data.hist2name in session.items;
 		auto gate_ptr  = data.gate1name in session.items;
 		if (hist2_ptr is null || gate_ptr is null) {
-			writeln("Hist2Projection: source or gate is missing");
-			return item_version;
+			// Report once and deactivate, instead of silently returning an unchanged
+			// version forever (which would just repeat this check, and the warning
+			// below with it, on every redraw tick): create_visualizer() is only ever
+			// re-invoked when getVersion() reports a version newer than the cached
+			// visualizer's own, so bumping item_version (and dirty, since
+			// create_visualizer() would otherwise just return its cached "old" on a
+			// version bump alone) lets its un-caught do_project() throw drop this
+			// item into draw_content()'s existing failed_item_names handling, which
+			// removes it from every window currently showing it.
+			if (!dirty) writeln("Hist2Projection: source or gate is missing - deactivating projection");
+			dirty = true;
+			return ++item_version;
 		}
 		if (source is null || region is null) {
 			writeln("Hist2Projection: source or region is null");
@@ -1689,8 +1699,16 @@ class Hist2ProjectionBg : Visual, Hist1Export, FitDataSource, Item, HasPropertie
 		auto hist2_ptr = data.hist2name in session.items;
 		auto peak_ptr  = data.peak_gatename in session.items;
 		if (hist2_ptr is null || peak_ptr is null) {
-			writeln("Hist2ProjectionBg: source or peak gate is missing");
-			return item_version;
+			// Report once and deactivate - see the matching comment on
+			// Hist2Projection.getVersion() for why bumping item_version
+			// and dirty (instead of returning an unchanged version
+			// forever) is what actually stops this from being retried on
+			// every redraw tick: it lets create_visualizer()'s own
+			// do_project()/try-catch report this and drop the item from
+			// every window currently showing it.
+			if (!dirty) writeln("Hist2ProjectionBg: source or peak gate is missing - deactivating projection");
+			dirty = true;
+			return ++item_version;
 		}
 		auto test_source_item = cast(Visual)hist2_ptr.item;
 		auto test_source      = cast(Hist2ProjectionSource)hist2_ptr.item;
