@@ -2185,6 +2185,20 @@ class ElderWindow
 		g_timeout_add(100,  &rate_timeout_callback,   cast(gpointer)this);
 
 		gtk_window_present(window);
+
+		// The "realize" handler above fires too early to actually
+		// stick: whatever the window manager does as PART OF
+		// gtk_window_present()'s own mapping (its own default/
+		// cascading placement) runs AFTER realize and overwrites it -
+		// confirmed directly (the window landed in a different place
+		// every single run, exactly as if realize_callback's own
+		// move were simply never there). MainWindow's own constructor
+		// already works around this the identical way: move it AGAIN,
+		// explicitly, right after present() - same set_window_position()
+		// X11 workaround, just called a second time, later, so this
+		// one is the one that actually wins.
+		if (gdk_is_x11_display(gdk_display_get_default()))
+			set_window_position(window, elder_support.state.winpos_x, elder_support.state.winpos_y);
 	}
 
 	extern(C) static void hide_callback(GtkWidget* widget, gpointer user_data)
