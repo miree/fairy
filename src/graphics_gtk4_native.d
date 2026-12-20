@@ -457,7 +457,7 @@ private:
 		//gtk_box_append(toplevel, cast(GtkWidget*)header_bar);
 		gtk_box_append(toplevel, cast(GtkWidget*)paned);
 		gtk_paned_set_position(paned, canvas_properties.gui_paned_value);
-		gtk_paned_set_start_child(paned, cast(GtkWidget*)item_view.scrolled_window);
+		gtk_paned_set_start_child(paned, cast(GtkWidget*)item_view.item_view_box);
 		gtk_paned_set_resize_start_child(paned, false);
 		gtk_paned_set_shrink_start_child(paned, true);
 		gtk_paned_set_end_child(paned, cast(GtkWidget*)plot_widget.main_box);
@@ -565,7 +565,12 @@ struct MyItemView {
 	{
 		string fullname;
 		bool expanded;
+		bool filtered_out; // set by recompute_filter_visibility(); hides this node from the string_list it feeds
 		Tree[string] children;
+		bool has_visible_children() {
+			foreach (ref child; children) if (!child.filtered_out) return true;
+			return false;
+		}
 		Tree* find_node(string fullname) {
 			Tree* find_helper(Tree* node, string[] parts) {
 				//import std.stdio;
@@ -628,7 +633,7 @@ struct MyItemView {
 	bool refresh_string_list_is_sceduled;
 	extern(C) static gboolean scheculed_refresh_string_list(gpointer user_data) {
 		MainWindow main_window = cast(MainWindow)user_data;
-		main_window.item_view.refresh_string_list();
+		main_window.item_view.recompute_filter_visibility();
 		main_window.item_view.time_since_last_refresh_string_list.reset();
 		main_window.item_view.refresh_string_list_is_sceduled = false;
 		return false; // execute only once
@@ -637,7 +642,7 @@ struct MyItemView {
 		root_node.add(fullname);
 		import core.time;
 		if (time_since_last_refresh_string_list.peek.total!"msecs" > 250) {
-			refresh_string_list();
+			recompute_filter_visibility();
 			main_window.item_view.time_since_last_refresh_string_list.reset();
 		} else {
 			if (!refresh_string_list_is_sceduled) {
@@ -648,7 +653,7 @@ struct MyItemView {
 	}
 	void removeItem(string fullname) {
 		root_node.remove(fullname);
-		refresh_string_list();
+		recompute_filter_visibility();
 		import std.algorithm;
 		if (main_window.canvas.itemnames.canFind(fullname)) {
 			string[] itemnames;
@@ -701,8 +706,10 @@ struct MyItemView {
 		gtk_string_list_splice(string_list, 
 			                   0, g_list_model_get_n_items(cast(GListModel*)string_list),
 			                   null);
-		// refill the string list
+		// refill the string list, skipping anything recompute_filter_visibility()
+		// decided isn't visible under the current filter bar state
 		foreach (child_name; root_node.children.byKey.array.sort) {
+			if (root_node.children[child_name].filtered_out) continue;
 			gtk_string_list_append(string_list, root_node.children[child_name].fullname.toStringz);
 		}
 
@@ -722,6 +729,56 @@ struct MyItemView {
 		}
 	}
 
+	// Recomputes Tree.filtered_out for every node, which refresh_string_list()
+	// (called at the end here) consults - ported from graphics_gtk.d's own
+	// recompute_filter_visibility(). Bottom-up: an item row is visible if it
+	// passes the active filter criteria itself; a folder row is visible if
+	// any of its descendants is visible, so that a matching item stays
+	// reachable even when the folder containing it doesn't itself match.
+	// Call this whenever the filter bar changes, or whenever item names or
+	// "shown" (canvas.itemnames) state change.
+	void recompute_filter_visibility() {
+		import fairy;
+		import std.conv, std.algorithm, std.uni, std.regex;
+		bool filter_active  = gtk_check_button_get_active(filter_check)         ? true : false;
+		bool regex_active   = gtk_check_button_get_active(regex_check)          ? true : false;
+		bool shown_active   = gtk_check_button_get_active(shown_check)          ? true : false;
+		bool case_sensitive = gtk_check_button_get_active(case_sensitive_check) ? true : false;
+		string text = gtk_editable_get_text(cast(GtkEditable*)filter_entry).to!string;
+
+		bool item_passes_filter(string itemname) {
+			if (shown_active && !main_window.canvas.itemnames.canFind(itemname)) return false;
+			if (filter_active && text.length > 0) {
+				if (regex_active) {
+					try {
+						auto re = case_sensitive ? regex(text) : regex(text, "i");
+						if (matchFirst(itemname, re).empty) return false;
+					} catch (Exception e) {
+						// invalid/incomplete regex while typing: don't hide anything until it becomes valid again
+					}
+				} else {
+					if (case_sensitive) { if (!itemname.canFind(text)) return false; }
+					else                 { if (!itemname.toLower.canFind(text.toLower)) return false; }
+				}
+			}
+			return true;
+		}
+
+		bool visit(Tree* node) {
+			bool any_descendant_visible = false;
+			foreach (key, ref child; node.children) {
+				string itemname = child.fullname[6..$]; // strip the "fairy/" root prefix
+				bool self_visible     = session.items.byKey.canFind(itemname) && item_passes_filter(itemname);
+				bool children_visible = visit(&child); // always called: a no-op (returns false) when child has no children
+				bool visible = self_visible || children_visible;
+				child.filtered_out = !visible;
+				if (visible) any_descendant_visible = true;
+			}
+			return any_descendant_visible;
+		}
+		visit(root_node);
+		refresh_string_list();
+	}
 
 	GtkStringList*       string_list;
 	ulong string_list_signal_setup, string_list_signal_bind, string_list_signal_unbind, string_list_signal_teardown;
@@ -731,6 +788,17 @@ struct MyItemView {
 	GtkColumnViewColumn* col1;
 	GtkColumnView*       col_view;
 	GtkScrolledWindow*   scrolled_window;
+
+	// item name filter bar: a text entry plus 4 checkboxes ("filter",
+	// "regex", "shown", "case sensitive") - see recompute_filter_visibility()
+	GtkBox*            item_view_box; // wraps filter_bar_scrolled_window + scrolled_window; this is what MainWindow actually places into its paned
+	GtkScrolledWindow* filter_bar_scrolled_window; // lets the filter bar scroll sideways instead of forcing the left pane wide
+	GtkBox*            filter_bar;
+	GtkEntry*          filter_entry;
+	GtkCheckButton*    filter_check;
+	GtkCheckButton*    regex_check;
+	GtkCheckButton*    shown_check;
+	GtkCheckButton*    case_sensitive_check; // unchecked (the default) means filtering is case-insensitive
 
 	// the actions
 	GSimpleAction* show_all_selected;
@@ -820,6 +888,74 @@ struct MyItemView {
 		scrolled_window = cast(GtkScrolledWindow*)gtk_scrolled_window_new();
 		gtk_scrolled_window_set_child(scrolled_window, cast(GtkWidget*)col_view);
 		gtk_widget_set_size_request (cast(GtkWidget*)scrolled_window, 100, 100);
+		gtk_widget_set_vexpand(cast(GtkWidget*)scrolled_window, true); // let the tree take the remaining vertical space below the filter bar
+
+		// item name filter bar: typing in filter_entry, or toggling any of the checkboxes,
+		// recomputes which rows are visible (see recompute_filter_visibility()). "filter" is the
+		// master on/off switch (so the filter text can be prepared without hiding anything until
+		// it's ready), "shown" filters by whether the item is currently shown in this window
+		// instead of by name, and "case sensitive" (unchecked, the default) makes the name/regex
+		// match case-insensitive. Ported from graphics_gtk.d's own filter bar.
+		filter_bar = cast(GtkBox*)gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+		filter_entry = cast(GtkEntry*)gtk_entry_new();
+		gtk_entry_set_placeholder_text(filter_entry, "filter itemname...".toStringz);
+		if (main_window.canvas.filter_entry !is null)
+			gtk_editable_set_text(cast(GtkEditable*)filter_entry, main_window.canvas.filter_entry.toStringz);
+		gtk_widget_set_hexpand(cast(GtkWidget*)filter_entry, true);
+		filter_check = cast(GtkCheckButton*)gtk_check_button_new_with_label("filter");
+		gtk_check_button_set_active(filter_check, main_window.canvas.filter_active);
+		regex_check = cast(GtkCheckButton*)gtk_check_button_new_with_label("regex");
+		gtk_check_button_set_active(regex_check, main_window.canvas.filter_regex);
+		shown_check = cast(GtkCheckButton*)gtk_check_button_new_with_label("shown");
+		gtk_check_button_set_active(shown_check, main_window.canvas.filter_shown);
+		case_sensitive_check = cast(GtkCheckButton*)gtk_check_button_new_with_label("case sensitive");
+		gtk_check_button_set_active(case_sensitive_check, main_window.canvas.filter_case_sensitive);
+		gtk_box_append(filter_bar, cast(GtkWidget*)filter_entry);
+		gtk_box_append(filter_bar, cast(GtkWidget*)filter_check);
+		gtk_box_append(filter_bar, cast(GtkWidget*)regex_check);
+		gtk_box_append(filter_bar, cast(GtkWidget*)shown_check);
+		gtk_box_append(filter_bar, cast(GtkWidget*)case_sensitive_check);
+
+		extern(C) static void filter_entry_changed(GtkEditable* self, gpointer user_data) {
+			MainWindow main_window = cast(MainWindow)user_data;
+			import std.conv;
+			main_window.canvas.filter_entry = gtk_editable_get_text(self).to!string;
+			main_window.item_view.recompute_filter_visibility();
+		}
+		g_signal_connect(filter_entry, "changed", &filter_entry_changed, cast(void*)main_window);
+		extern(C) static void filter_check_toggled(GtkCheckButton* self, gpointer user_data) {
+			MainWindow main_window = cast(MainWindow)user_data;
+			main_window.canvas.filter_active = gtk_check_button_get_active(self) ? true : false;
+			main_window.item_view.recompute_filter_visibility();
+		}
+		g_signal_connect(filter_check, "toggled", &filter_check_toggled, cast(void*)main_window);
+		extern(C) static void regex_check_toggled(GtkCheckButton* self, gpointer user_data) {
+			MainWindow main_window = cast(MainWindow)user_data;
+			main_window.canvas.filter_regex = gtk_check_button_get_active(self) ? true : false;
+			main_window.item_view.recompute_filter_visibility();
+		}
+		g_signal_connect(regex_check, "toggled", &regex_check_toggled, cast(void*)main_window);
+		extern(C) static void shown_check_toggled(GtkCheckButton* self, gpointer user_data) {
+			MainWindow main_window = cast(MainWindow)user_data;
+			main_window.canvas.filter_shown = gtk_check_button_get_active(self) ? true : false;
+			main_window.item_view.recompute_filter_visibility();
+		}
+		g_signal_connect(shown_check, "toggled", &shown_check_toggled, cast(void*)main_window);
+		extern(C) static void case_sensitive_check_toggled(GtkCheckButton* self, gpointer user_data) {
+			MainWindow main_window = cast(MainWindow)user_data;
+			main_window.canvas.filter_case_sensitive = gtk_check_button_get_active(self) ? true : false;
+			main_window.item_view.recompute_filter_visibility();
+		}
+		g_signal_connect(case_sensitive_check, "toggled", &case_sensitive_check_toggled, cast(void*)main_window);
+
+		filter_bar_scrolled_window = cast(GtkScrolledWindow*)gtk_scrolled_window_new();
+		gtk_scrolled_window_set_policy(filter_bar_scrolled_window, GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
+		gtk_scrolled_window_set_propagate_natural_height(filter_bar_scrolled_window, true); // stay only as tall as the filter bar itself needs
+		gtk_scrolled_window_set_child(filter_bar_scrolled_window, cast(GtkWidget*)filter_bar);
+
+		item_view_box = cast(GtkBox*)gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+		gtk_box_append(item_view_box, cast(GtkWidget*)scrolled_window);
+		gtk_box_append(item_view_box, cast(GtkWidget*)filter_bar_scrolled_window);
 
 
 		//static extern(C) void show_selected_activate_callback(GSimpleAction* self, GVariant* parameter, gpointer user_data) {
@@ -1253,7 +1389,10 @@ struct MyItemView {
 		// connect the gesture to the col_view widget
 		gtk_widget_add_controller(cast(GtkWidget*)col_view, cast(GtkEventController*)right_click);
 
-
+		// apply whatever filter bar state a just-loaded session may have persisted
+		// (the unfiltered string_list built further above predates the filter bar
+		// widgets even existing, so this is the first point it can be applied)
+		recompute_filter_visibility();
 
 	}
 
@@ -1832,6 +1971,7 @@ struct MyItemView {
 		if (node !is null) {
 			import std.array, std.algorithm;
 			foreach(child_name; (*node).children.byKey.array.sort) {
+				if (node.children[child_name].filtered_out) continue;
 				gtk_string_list_append(string_list, node.children[child_name].fullname.toStringz);
 			}
 		}
@@ -1895,13 +2035,15 @@ struct MyItemView {
 			//	gtk_check_button_set_active(rowdata.checkbutton, false);
 			//}
 		}
+		recompute_filter_visibility(); // the "shown" filter depends on canvas.itemnames, which may have just changed
 	}
 
 	extern(C) static void tree_view_checkbutton_toggle(GtkCheckButton* self, gpointer user_data) {
-		import fairy,ui; 
+		import fairy,ui;
 		TreeViewRowData data = cast(TreeViewRowData)user_data;
 		auto itemname = data.fullname[6..$];
 		ui.show(itemname, data.main_window.name, gtk_check_button_get_active(self)?"all":"none");
+		data.main_window.item_view.recompute_filter_visibility(); // the "shown" filter depends on canvas.itemnames, which may have just changed
 	}
 
 	extern(C) static void signal_list_item_factory_bind(GtkSignalListItemFactory* self, GObject* item, gpointer user_data) 
@@ -1932,10 +2074,10 @@ struct MyItemView {
 		gtk_label_set_text(label, buf.ptr);
 		gtk_tree_expander_set_list_row(cast(GtkTreeExpander*)expander, tree_list_row);
 		
-		// decide if the expander has to be shown (only if there are children)
+		// decide if the expander has to be shown (only if there is at least one
+		// child the current filter bar state doesn't hide)
 		auto node = root_node.find_node(fullname);
-		//if (node.children.length) gtk_tree_expander_set_hide_expander(cast(GtkTreeExpander*)expander, false);
-		gtk_tree_expander_set_hide_expander(cast(GtkTreeExpander*)expander, node.children.length?false:true);
+		gtk_tree_expander_set_hide_expander(cast(GtkTreeExpander*)expander, node.has_visible_children()?false:true);
 
 		import std.algorithm;
 		string item_name = fullname[6..$]~'/';
