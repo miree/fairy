@@ -741,6 +741,7 @@ struct MyItemView {
 	GSimpleAction* itemname_to_clipboard;
 	GSimpleAction* hist2d_projection_x;
 	GSimpleAction* hist2d_projection_y;
+	GSimpleAction* fit_action; // one parameterized action for every chi2/log-L fitter entry, see create_fitter() below
 
 	GMenu*           menu;        // the menu structure
 	GtkPopoverMenu*  popup;       // the widget
@@ -1041,6 +1042,35 @@ struct MyItemView {
 		//g_signal_connect(collapse_all_recursive, "activate", &collapse_all_recursive_activate_callback, cast(void*)main_window);
 		//g_action_map_add_action(cast(GActionMap*)main_window.window, cast(GAction*)collapse_all_recursive);
 
+		// Interactive chi2/log-likelihood fitting, same as graphics_gtk.d's own
+		// create_fitter_*(dragupdate, loglikelihood) family - one parameterized
+		// action instead of 12 near-identical GSimpleActions: the menu's
+		// "win.fit::chi2_cauchy" / "win.fit::logl_cauchy" style detailed action
+		// names (the "::" shorthand sets a plain string target, per
+		// g_action_parse_detailed_name()) carry both which functional form and
+		// which fit mode through a single string parameter.
+		fit_action = cast(GSimpleAction*)g_simple_action_new("fit", g_variant_type_new("s"));
+		extern(C) static void fit_action_activate_callback(GSimpleAction* self, GVariant* parameter, gpointer user_data) {
+			MainWindow main_window = cast(MainWindow)user_data;
+			size_t len;
+			const(char)* cstr = g_variant_get_string(parameter, &len);
+			import std.conv, std.string;
+			string target = cast(string)(cstr[0..len].idup);
+			bool loglikelihood = target.startsWith("logl_");
+			string suffix = loglikelihood ? target["logl_".length..$] : target["chi2_".length..$];
+			switch (suffix) {
+				case "cauchy":           create_fitter(main_window, true, loglikelihood, &make_defs_cauchy);           break;
+				case "gauss":            create_fitter(main_window, true, loglikelihood, &make_defs_gauss);            break;
+				case "two_gaussians":    create_fitter(main_window, true, loglikelihood, &make_defs_two_gaussians);    break;
+				case "gauss_parabolic":  create_fitter(main_window, true, loglikelihood, &make_defs_gauss_parabolic);  break;
+				case "gex":              create_fitter(main_window, true, loglikelihood, &make_defs_gex);              break;
+				case "gauss_tail":       create_fitter(main_window, true, loglikelihood, &make_defs_gauss_tail);       break;
+				default: break;
+			}
+		}
+		g_signal_connect(fit_action, "activate", &fit_action_activate_callback, cast(void*)main_window);
+		g_action_map_add_action(cast(GActionMap*)main_window.window, cast(GAction*)fit_action);
+
 		// build the popup menu contents
 		menu = cast(GMenu*)g_menu_new();
 		//g_menu_append(menu, "show only selected","win.show_selected");
@@ -1052,6 +1082,26 @@ struct MyItemView {
 		g_menu_append(menu, "copy to clipboard", "win.itemname_to_clipboard");
 		g_menu_append(menu, "hist2d project y",  "win.hist2d_projection_y");
 		g_menu_append(menu, "hist2d project x",  "win.hist2d_projection_x");
+
+		{
+			GMenu* chi2_submenu = cast(GMenu*)g_menu_new();
+			g_menu_append(chi2_submenu, "cauchy linear-bg",                       "win.fit::chi2_cauchy");
+			g_menu_append(chi2_submenu, "gauss linear-bg",                        "win.fit::chi2_gauss");
+			g_menu_append(chi2_submenu, "two gaussians linear-bg",                "win.fit::chi2_two_gaussians");
+			g_menu_append(chi2_submenu, "gauss quadratic-bg",                     "win.fit::chi2_gauss_parabolic");
+			g_menu_append(chi2_submenu, "gaussian-folded exponential linear-bg",  "win.fit::chi2_gex");
+			g_menu_append(chi2_submenu, "gauss with exponential tail linear-bg",  "win.fit::chi2_gauss_tail");
+			g_menu_append_submenu(menu, "chi^2 fit", cast(GMenuModel*)chi2_submenu);
+
+			GMenu* logl_submenu = cast(GMenu*)g_menu_new();
+			g_menu_append(logl_submenu, "cauchy linear-bg",                       "win.fit::logl_cauchy");
+			g_menu_append(logl_submenu, "gauss linear-bg",                        "win.fit::logl_gauss");
+			g_menu_append(logl_submenu, "two gaussians linear-bg",                "win.fit::logl_two_gaussians");
+			g_menu_append(logl_submenu, "gauss quadratic-bg",                     "win.fit::logl_gauss_parabolic");
+			g_menu_append(logl_submenu, "gaussian-folded exponential linear-bg",  "win.fit::logl_gex");
+			g_menu_append(logl_submenu, "gauss with exponential tail linear-bg",  "win.fit::logl_gauss_tail");
+			g_menu_append_submenu(menu, "log-L fit", cast(GMenuModel*)logl_submenu);
+		}
 
 		//g_menu_append(menu, "collapse all",    "win.collapse_all_recursive");
 		popup = cast(GtkPopoverMenu*)gtk_popover_menu_new_from_model(cast(GMenuModel*)menu);
@@ -1073,12 +1123,159 @@ struct MyItemView {
 		// connect the gesture to the col_view widget
 		gtk_widget_add_controller(cast(GtkWidget*)col_view, cast(GtkEventController*)right_click);
 
-	
+
 
 	}
-	
 
-	static extern(C) GListModel* treelist_listmodel_create(void* item, void* user_data) 
+	// --- interactive chi2/log-L fitting, ported from graphics_gtk.d's own
+	// create_fitter_cauchy/_gauss/_two_gaussians/_gauss_parabolic/
+	// _gaussian_folded_exponential/_gauss_with_tail. Each of those was
+	// identical boilerplate (find the selected FitDataSource item(s),
+	// pick a free "_chi2fit_N"/"_logLfit_N" name, derive default
+	// parameter guesses from the canvas' current view, then send a
+	// "gate1d ... \n funct ... \n show ... \n show ..." command through
+	// the same console-command path hist2d_projection_xy_activate_callback
+	// above already uses) wrapped around 4 strings (the function
+	// definition, its parameter guesses, its draggable-handle mapping,
+	// and its result-field definitions) that differ per functional
+	// form - factored out here as make_defs_*() below instead of
+	// repeating the boilerplate 6 times.
+	struct FitDefs { string funcdef, paramdef, handledef, resultdef; }
+
+	static FitDefs make_defs_cauchy(double left, double right, double top, double bottom) {
+		import std.conv : to;
+		double A  = (top-bottom)/2;
+		double s  = (right-left)/8;
+		double a  = bottom+A/4;
+		double b  = 0;
+		double x0 = 0.5*(left+right);
+		return FitDefs(
+			"A*cauchy(x-x0,s)/cauchy(s,s)+a+b*(x-x0) ",
+			"[\"A=" ~ A.to!string ~ "\",\"s=" ~ s.to!string ~ "\",\"x0=" ~ x0.to!string ~ "\",\"a=" ~ a.to!string ~ "\",\"b=" ~ b.to!string ~ "\"] ",
+			"[x0,a]([s,A])",
+			"[\"counts=A/cauchy(s,s)/binwidth\",\"area=A/cauchy(s,s)\",\"FWHM=s*2\",\"pos=x0\"]");
+	}
+	static FitDefs make_defs_gauss(double left, double right, double top, double bottom) {
+		import std.conv : to;
+		double A  = (top-bottom)/2;
+		double s  = (right-left)/8;
+		double a  = bottom+A/4;
+		double b  = 0;
+		double x0 = 0.5*(left+right);
+		return FitDefs(
+			"A*gauss(x-x0,s)/gauss(s,s)+a+b*(x-x0) ",
+			"[\"A=" ~ A.to!string ~ "\",\"s=" ~ s.to!string ~ "\",\"x0=" ~ x0.to!string ~ "\",\"a=" ~ a.to!string ~ "\",\"b=" ~ b.to!string ~ "\"] ",
+			"[x0,a]([s,A])",
+			"[\"counts=A/gauss(s,s)/binwidth\",\"area=A/gauss(s,s)\",\"sigma=s\",\"FWHM=s*2.35482\",\"pos=x0\"]");
+	}
+	static FitDefs make_defs_two_gaussians(double left, double right, double top, double bottom) {
+		import std.conv : to;
+		double A  = (top-bottom)/2;
+		double s0 = (right-left)/8;
+		double x0 = 0.5*(left+right)-s0;
+		double B  = (top-bottom)/2;
+		double s1 = (right-left)/8;
+		double x1 = 2*s1;
+		double a  = bottom+A/4;
+		double b  = 0;
+		return FitDefs(
+			"A*gauss(x-x0,s0)/gauss(s0,s0)+B*gauss(x-x1-x0,s1)/gauss(s1,s1)+a+(x-x0)*b/x1 ",
+			"[\"A=" ~ A.to!string ~ "\",\"s0=" ~ s0.to!string ~ "\",\"x0=" ~ x0.to!string ~ "\",\"B=" ~ B.to!string ~ "\",\"s1=" ~ s1.to!string ~ "\",\"x1=" ~ x1.to!string ~ "\",\"a=" ~ a.to!string ~ "\",\"b=" ~ b.to!string ~ "\"] ",
+			"[x0,a]([s0,A][x1,b]([s1,B]))",
+			"[\"counts0=A/gauss(s0,s0)/binwidth\",\"counts1=B/gauss(s1,s1)/binwidth\",\"sigma0=s0\",\"sigma1=s1\",\"pos0=x0\",\"pos1=x0+x1\"]");
+	}
+	static FitDefs make_defs_gauss_parabolic(double left, double right, double top, double bottom) {
+		import std.conv : to;
+		double A  = (top-bottom)/2;
+		double s  = (right-left)/8;
+		double a  = bottom+A/4;
+		double b  = 0;
+		double c  = 0;
+		double x0 = 0.5*(left+right);
+		return FitDefs(
+			"A*gauss(x-x0,s)/gauss(s,s)+a+b*(x-x0)+c*(x-x0)*(x-x0)",
+			"[\"A=" ~ A.to!string ~ "\",\"s=" ~ s.to!string ~ "\",\"x0=" ~ x0.to!string ~ "\",\"a=" ~ a.to!string ~ "\",\"b=" ~ b.to!string ~ "\",\"c=" ~ c.to!string ~ "\"] ",
+			"[x0,a]([s,A])",
+			"[\"counts=A/gauss(s,s)/binwidth\",\"area=A/gauss(s,s)\",\"sigma=s\",\"FWHM=s*2.35482\",\"pos=x0\"]");
+	}
+	static FitDefs make_defs_gex(double left, double right, double top, double bottom) {
+		import std.conv : to;
+		double A  = (top-bottom)/4;
+		double s  = -1*(right-left)/8;
+		double t  = -s*2;
+		double a  = bottom+A/4;
+		double b  = 0;
+		double x0 = 0.5*(left+right);
+		return FitDefs(
+			"A*gex(x-x0,s,t)/gex(t,s,t)+a+b*(x-x0)/s",
+			"[\"A=" ~ A.to!string ~ "\",\"s=" ~ s.to!string ~ "\",\"t=" ~ t.to!string ~ "\",\"x0=" ~ x0.to!string ~ "\",\"a=" ~ a.to!string ~ "\",\"b=" ~ b.to!string ~ "\"] ",
+			"[x0,a]([t,A][s,b])",
+			"[\"counts=A/gex(t,s,t)/binwidth\",\"area=A/gex(t,s,t)\",\"sigma=s\",\"tau=t\",\"pos=x0\"]");
+	}
+	static FitDefs make_defs_gauss_tail(double left, double right, double top, double bottom) {
+		import std.conv : to;
+		double A  = (top-bottom)/4;
+		double B  = (top-bottom)/4;
+		double s  = -1*(right-left)/8;
+		double t  = -s*2;
+		double a  = bottom+A/4;
+		double b  = 0;
+		double x0 = 0.5*(left+right);
+		return FitDefs(
+			"A*gauss(x-x0,s)/gauss(s,s)+B*gex(x-x0,s,t)/gex(t,s,t)+a+b*(x-x0)",
+			"[\"A=" ~ A.to!string ~ "\",\"B=" ~ B.to!string ~ "\",\"s=" ~ s.to!string ~ "\",\"t=" ~ t.to!string ~ "\",\"x0=" ~ x0.to!string ~ "\",\"a=" ~ a.to!string ~ "\",\"b=" ~ b.to!string ~ "\"] ",
+			"[x0,a]([s,A][t,B])",
+			"[\"counts=(A/gauss(s,s)+B/gex(t,s,t))/binwidth\",\"area=A/gauss(s,s)+B/gex(t,s,t)\",\"sigma=s\",\"FWHM=s*2.35482\",\"tau=t\",\"pos=x0\"]");
+	}
+
+	static void create_fitter(MainWindow main_window, bool dragupdate, bool loglikelihood,
+	                           FitDefs function(double,double,double,double) make_defs)
+	{
+		import fairy, ui, cmdline, histogram, gate, functions;
+		import std.conv, std.algorithm, std.stdio, std.math;
+		for (int i = 0; i < g_list_model_get_n_items(cast(GListModel*)main_window.item_view.treelistmodel); ++i) {
+			GtkTreeListRow* row = gtk_tree_list_model_get_row(main_window.item_view.treelistmodel, i);
+			if (!gtk_selection_model_is_selected(cast(GtkSelectionModel*)main_window.item_view.selection_model, i)) continue;
+			auto str_obj  = cast(GtkStringObject*)gtk_tree_list_row_get_item(row);
+			const char* str = gtk_string_object_get_string(str_obj);
+			auto fullname = str.to!string;
+			fullname = fullname[6..$]; // strip the "fairy/" root prefix
+			if (!session.items.byKey.canFind(fullname)) continue;
+			auto source = cast(FitDataSource)session.items[fullname].item;
+			if (source is null) continue;
+
+			string fitname;
+			for (int k = 0;; ++k) {
+				fitname = (loglikelihood?"_logLfit_":"_chi2fit_") ~ k.to!string;
+				if (!(fullname~fitname~"/gate" in fairy.session.items) && !(fullname~fitname~"/function" in fairy.session.items)) break;
+				if (k > 10) { writeln("something went wrong finding a fitter name"); return; }
+			}
+			auto gatename = fullname ~ fitname ~ "/gate";
+			auto funcname = fullname ~ fitname ~ "/function";
+
+			auto left  = main_window.canvas.transform[0].min;
+			auto right = main_window.canvas.transform[0].max;
+			auto w = right-left;
+			left += 3*w/8;
+			right -= 3*w/8;
+			if (main_window.canvas.transform[0].logscale) { left = exp(left); right = exp(right); }
+			auto bottom = main_window.canvas.transform[1].min;
+			auto top    = main_window.canvas.transform[1].max;
+			if (main_window.canvas.transform[1].logscale) { top = exp(top); bottom = exp(bottom); }
+
+			auto defs = make_defs(left, right, top, bottom);
+			string dragupdate_and_loglikelihood = (dragupdate?"true":"false") ~ " " ~ (loglikelihood?"true":"false");
+			string command =
+				"gate1d "~gatename~" "~left.to!string~" "~right.to!string~"\n"~
+				"funct "~funcname~" "~defs.funcdef~" "~defs.paramdef~" "~defs.handledef~" "~fullname~" [\""~gatename~"\"] "~defs.resultdef~" "~dragupdate_and_loglikelihood~"\n"~
+				"show      "~gatename~" "~main_window.name~"\n"~
+				"show      "~funcname~" "~main_window.name;
+			writeln(command);
+			thisTid.send(cmdline.Command(command, thisTid));
+		}
+	}
+
+	static extern(C) GListModel* treelist_listmodel_create(void* item, void* user_data)
 	{
 		MainWindow main_window = cast(MainWindow)user_data;
 		Tree* root_node = main_window.item_view.root_node;
