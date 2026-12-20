@@ -30,6 +30,35 @@ interface Gui {
 	void loop();
 }
 
+//! Optional refinement a backend can implement if it has its own
+//! "elder control window" (ElderWindow, in whichever graphics_*.d
+//! actually implements it) whose on-screen position should track the
+//! currently loaded .session file, the same way an ordinary canvas
+//! window's own position already does via Gui's own save_window()/
+//! add_window(). Deliberately NOT folded into Gui itself: Gui is the
+//! one interface EVERY backend must implement in full (allegro5,
+//! minigui, ... have no such window at all, and would need pointless
+//! no-op overrides for something that will never apply to them) - so
+//! ui.d's own session_close()/session_open() check for this via a
+//! runtime cast instead (`cast(ElderWindowOwner) fairy.main_gui`),
+//! which simply comes back null for a backend that never declares
+//! itself as one, no changes needed there at all.
+interface ElderWindowOwner {
+	//! Called right before a .session file is written (ui.d's own
+	//! session_close()) - save the window's own CURRENT on-screen
+	//! position into whatever state ends up serialized into that
+	//! file (elder_support.state, mirroring Gui.save_window()'s own
+	//! role for an ordinary canvas window), then close it. Does
+	//! nothing if the window isn't currently open.
+	void save_and_close_elder_window();
+
+	//! Called right after a .session file is read (ui.d's own
+	//! session_open()) - (re)opens the window, at the position that
+	//! file's own state just restored, if that state says it should
+	//! be open. Does nothing otherwise.
+	void open_elder_window_if_needed();
+}
+
 interface BackendInterface {
 	bool inverted_y_direction(); // true if the y-coordinates go from top to bottom
 	bool text_with_border(); // true if black text should be rendered with a white border

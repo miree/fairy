@@ -42,7 +42,7 @@ import graphics;
 
 
 
-class Gtk4NativeGui : Gui {
+class Gtk4NativeGui : Gui, ElderWindowOwner {
 
 	static GtkApplication* application  = null;
 	static GApplication*   gapplication = null;
@@ -167,6 +167,23 @@ class Gtk4NativeGui : Gui {
 
 	}
 
+	// ElderWindowOwner - graphics.d's own doc comment on that interface
+	// has the full "why": ui.d's session_close()/session_open() call
+	// these via a runtime cast, so the elder control window's own
+	// on-screen position tracks the currently loaded .session file the
+	// same way an ordinary canvas window's own position already does.
+	override void save_and_close_elder_window() {
+		version(elder) {
+			ElderWindow.save_and_close();
+		}
+	}
+	override void open_elder_window_if_needed() {
+		version(elder) {
+			import elder_support;
+			if (elder_support.state.winopen) ElderWindow.open_or_present(application);
+		}
+	}
+
 	override void loop() {
 		// setup the application instance only if it is not already running
 		if (application !is null) {
@@ -201,11 +218,13 @@ class Gtk4NativeGui : Gui {
 		// Reopen the elder control window if it was open when fairy
 		// last closed - same as graphics_gtk.d's own addOnActivate
 		// block (its own comment: "uncomment this to create the...
-		// window on gui startup if it was open before").
-		version(elder) {
-			import elder_support;
-			if (elder_support.state.winopen) ElderWindow.open_or_present(app);
-		}
+		// window on gui startup if it was open before"), and the
+		// exact same check open_elder_window_if_needed() (the
+		// ElderWindowOwner override above) makes on a .session
+		// load/close - app startup is just the one other place this
+		// same "open it if the currently loaded state says so" check
+		// needs to happen.
+		self.open_elder_window_if_needed();
 	}
 	extern(C) static void shutdown (GtkApplication *app, gpointer user_data) {
 		auto self = cast(Gtk4NativeGui)user_data;
@@ -2036,6 +2055,25 @@ class ElderWindow
 			instance = new ElderWindow(application);
 		else
 			gtk_window_present(instance.window);
+	}
+
+	// Called by Gtk4NativeGui.save_and_close_elder_window()
+	// (ElderWindowOwner's own doc comment in graphics.d has the full
+	// "why") - right before ui.d's session_close() writes the
+	// .session file, so it captures wherever the user actually left
+	// this window, not just wherever it happened to be when first
+	// opened. Destroying the window fires hide_callback below, which
+	// (correctly, for an ORDINARY user-initiated close) sets
+	// elder_support.state.winopen = false - but this isn't an
+	// ordinary close, it's "about to write a session file that should
+	// still remember this window was open", so winopen is set back to
+	// true right after, overriding that.
+	static void save_and_close()
+	{
+		if (instance is null) return;
+		instance.save_geometry();
+		gtk_window_destroy(instance.window);
+		elder_support.state.winopen = true;
 	}
 
 	GtkWindow*                window;

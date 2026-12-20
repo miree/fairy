@@ -91,9 +91,17 @@ void update_window_gui(string window_name, bool canvas_items_changed = false) {
 ///////////////////////////////////////////////////////////////////////
 @UI_EXPORT("save current session and open a new one")
 string session_close() {
-	import fairy, histogram;
+	import fairy, histogram, graphics;
 	import std.algorithm;
 	if (start_gui) foreach (name; fairy.session.windows.byKey) if (fairy.main_gui !is null) fairy.main_gui.save_window(name);
+
+	// ElderWindowOwner's own doc comment in graphics.d has the full
+	// "why" - a runtime cast, not part of Gui itself, since most
+	// backends have no such window at all and would need pointless
+	// no-op overrides for something that will never apply to them.
+	if (start_gui) {
+		if (auto owner = cast(ElderWindowOwner) fairy.main_gui) owner.save_and_close_elder_window();
+	}
 
 	version(elderpt) {
 		import elderpt;
@@ -127,7 +135,7 @@ string session_close() {
 @UI_EXPORT("save current session and open a new one",
 	["new session name, file does not exist a new session is created"])
 string session_open(string session_name) {
-	import fairy, histogram;
+	import fairy, histogram, graphics;
 	import std.algorithm;
 	if (session_name.endsWith(".session")) {
 		session_name = session_name[0..$-8];
@@ -169,6 +177,12 @@ string session_open(string session_name) {
 				fairy.main_gui.add_window(name,window);
 			}
 		}
+		// (Re)open the elder control window, at the position this
+		// freshly-loaded session's own state just restored, if that
+		// state says it should be open - ElderWindowOwner's own doc
+		// comment in graphics.d has the full "why" (same runtime-cast
+		// reasoning as session_close()'s own save_and_close_elder_window()).
+		if (auto owner = cast(ElderWindowOwner) fairy.main_gui) owner.open_elder_window_if_needed();
 	}
 	//writeln("after opening: ", fairy.session.windows);
 
