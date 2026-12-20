@@ -787,6 +787,23 @@ struct MyItemView {
 		col1 = cast(GtkColumnViewColumn*)gtk_column_view_column_new("Items", signal_list_item_factory);
 		col_view = cast(GtkColumnView*)gtk_column_view_new(selection_model);
 		gtk_column_view_append_column(col_view, col1);
+
+		// GTK4's default theme gives every GtkListView/GtkColumnView row
+		// a much taller min-height/padding than GTK3's GtkTreeView ever
+		// had - scoped to just this column view (the "fairy-item-view"
+		// css class) rather than overriding every list/column view in
+		// the app, since other GTK4 widgets should keep the theme's
+		// normal row sizing.
+		gtk_widget_add_css_class(cast(GtkWidget*)col_view, "fairy-item-view");
+		{
+			GtkCssProvider* provider = gtk_css_provider_new();
+			gtk_css_provider_load_from_data(provider,
+				"columnview.fairy-item-view > listview > row { min-height: 0px; padding: 1px 4px; }", -1);
+			gtk_style_context_add_provider_for_display(gdk_display_get_default(),
+				cast(GtkStyleProvider*)provider, GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+			g_object_unref(provider);
+		}
+
 		scrolled_window = cast(GtkScrolledWindow*)gtk_scrolled_window_new();
 		gtk_scrolled_window_set_child(scrolled_window, cast(GtkWidget*)col_view);
 		gtk_widget_set_size_request (cast(GtkWidget*)scrolled_window, 100, 100);
@@ -1237,13 +1254,16 @@ struct MyPlotWidget {
 
 		GtkBox*         controls_box;
 
-			GtkCheckButton* check_autorefresh;
+			GtkBox*         box_refresh;
+				GtkCheckButton* check_fastrefresh;
+				GtkCheckButton* check_autorefresh;
 			GtkButton*      button_refresh;
+			GtkButton*      button_fit;
 
 			GtkSeparator*   sep1;
 			
 			GtkBox* box_fit_log;
-			GtkBox* box_fit; GtkLabel*  label_fit;      GtkCheckButton* check_fit_x, check_fit_y, check_fit_z, check_fit_zoom;
+			GtkBox* box_fit; GtkLabel*  label_fit;      GtkCheckButton* check_fit_x, check_fit_y, check_fit_z, check_fit_zoom, check_margin;
 			GtkBox* box_log; GtkLabel*  label_log;      GtkCheckButton* check_log_x, check_log_y, check_log_z;
 
 			GtkSeparator*   sep2;
@@ -1274,10 +1294,12 @@ struct MyPlotWidget {
 
 	void sync_with_canvas(CanvasProperties *canvas) {
 		gtk_check_button_set_active(check_autorefresh, canvas.autorefresh);
+		gtk_check_button_set_active(check_fastrefresh, canvas.fastrefresh);
 		gtk_check_button_set_active(check_fit_x,       canvas.autoscale[0]);
 		gtk_check_button_set_active(check_fit_y,       canvas.autoscale[1]);
 		gtk_check_button_set_active(check_fit_z,       canvas.autoscale[2]);
 		gtk_check_button_set_active(check_fit_zoom,    canvas.zoom);
+		gtk_check_button_set_active(check_margin,      canvas.margin);
 		gtk_check_button_set_active(check_log_x,       canvas.transform[0].logscale);
 		gtk_check_button_set_active(check_log_y,       canvas.transform[1].logscale);
 		gtk_check_button_set_active(check_log_z,       canvas.transform[2].logscale);
@@ -1448,14 +1470,31 @@ struct MyPlotWidget {
 		gtk_scrolled_window_set_propagate_natural_height(controls_scrolled_window, true);
 		gtk_scrolled_window_set_child(controls_scrolled_window, cast(GtkWidget*)controls_box);
 
-		check_autorefresh = cast(GtkCheckButton*)gtk_check_button_new_with_label("auto\nrefr.");
+		// "slow" (winpoll) and "auto"/fast (winfastpoll) are two distinct
+		// periodic-refresh rates, same as graphics_gtk.d's own
+		// check_autorefresh("slow")/check_fastrefresh("auto") pair -
+		// this file used to have only the "slow"/winpoll one, mislabeled
+		// "auto\nrefr.".
+		check_autorefresh = cast(GtkCheckButton*)gtk_check_button_new_with_label("slow");
 		extern(C) static void check_autorefresh_toggled(GtkToggleButton* self,  gpointer user_data) {
 			ui.winpoll(*(cast(string*)user_data), gtk_check_button_get_active(cast(GtkCheckButton*)self)?"true":"false");
 		}
 		g_signal_connect(check_autorefresh, "toggled", &check_autorefresh_toggled, cast(void*)&window_name);
 		gtk_check_button_set_active(check_autorefresh, canvas.autorefresh);
 
+		check_fastrefresh = cast(GtkCheckButton*)gtk_check_button_new_with_label("auto");
+		extern(C) static void check_fastrefresh_toggled(GtkToggleButton* self,  gpointer user_data) {
+			ui.winfastpoll(*(cast(string*)user_data), gtk_check_button_get_active(cast(GtkCheckButton*)self)?"true":"false");
+		}
+		g_signal_connect(check_fastrefresh, "toggled", &check_fastrefresh_toggled, cast(void*)&window_name);
+		gtk_check_button_set_active(check_fastrefresh, canvas.fastrefresh);
+
+		box_refresh = cast(GtkBox*)gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+		gtk_box_append(box_refresh, cast(GtkWidget*)check_fastrefresh);
+		gtk_box_append(box_refresh, cast(GtkWidget*)check_autorefresh);
+
 		button_refresh = cast(GtkButton*)gtk_button_new_with_label("refr.");
+		gtk_widget_set_tooltip_text(cast(GtkWidget*)button_refresh, "redraw window ('u')");
 		// reduce padding top and bottom from button
 			//GtkCssProvider* provider = gtk_css_provider_new();
 			//gtk_css_provider_load_from_data(provider, "#custom_button { border: none; margin: 0px; padding-top: 0px; padding-bottom: 0px; min-height: 10px; height: 10px; }", -1);
@@ -1466,12 +1505,24 @@ struct MyPlotWidget {
 
 		gtk_widget_set_size_request(cast(GtkWidget*)button_refresh,20,20);
 		extern(C) static void button_refresh_clicked(GtkButton* self,  gpointer user_data) {
-			ui.winrefresh(*(cast(string*)user_data)); 
+			ui.winrefresh(*(cast(string*)user_data));
 		}
 		g_signal_connect(button_refresh, "clicked", &button_refresh_clicked, cast(void*)&window_name);
 
+		// "fit all visible items to canvas" - graphics_gtk.d's own
+		// button_fit (previously only reachable here via the 'f'
+		// keyboard shortcut, with no button of its own).
+		button_fit = cast(GtkButton*)gtk_button_new_with_label("fit.");
+		gtk_widget_set_tooltip_text(cast(GtkWidget*)button_fit, "fit all visible items to canvas ('f')");
+		gtk_widget_set_size_request(cast(GtkWidget*)button_fit,20,20);
+		extern(C) static void button_fit_clicked(GtkButton* self,  gpointer user_data) {
+			ui.winfit(*(cast(string*)user_data));
+		}
+		g_signal_connect(button_fit, "clicked", &button_fit_clicked, cast(void*)&window_name);
+
+		gtk_box_append(controls_box, cast(GtkWidget*)box_refresh);
 		gtk_box_append(controls_box, cast(GtkWidget*)button_refresh);
-		gtk_box_append(controls_box, cast(GtkWidget*)check_autorefresh);
+		gtk_box_append(controls_box, cast(GtkWidget*)button_fit);
 
 		sep1 = cast(GtkSeparator*)gtk_separator_new(GTK_ORIENTATION_VERTICAL);
 		gtk_box_append(controls_box, cast(GtkWidget*)sep1);
@@ -1482,10 +1533,15 @@ struct MyPlotWidget {
 		check_fit_y = cast(GtkCheckButton*)gtk_check_button_new_with_label("Y");
 		check_fit_z = cast(GtkCheckButton*)gtk_check_button_new_with_label("Z");
 		check_fit_zoom = cast(GtkCheckButton*)gtk_check_button_new_with_label("zm");
+		// "a margin will be added to the boundaries of items" (ui.winmargin's
+		// own doc comment) - graphics_gtk.d's own check_margin("mg"),
+		// previously missing here entirely.
+		check_margin = cast(GtkCheckButton*)gtk_check_button_new_with_label("mg");
 		gtk_check_button_set_active(check_fit_x, canvas.autoscale[0]);
 		gtk_check_button_set_active(check_fit_y, canvas.autoscale[1]);
 		gtk_check_button_set_active(check_fit_z, canvas.autoscale[2]);
 		gtk_check_button_set_active(check_fit_zoom, canvas.zoom);
+		gtk_check_button_set_active(check_margin, canvas.margin);
 		extern(C) static void check_fit_x_toggled(GtkToggleButton* self,  gpointer user_data) {
 			ui.autoscale(*(cast(string*)user_data), 'x', gtk_check_button_get_active(cast(GtkCheckButton*)self)?"true":"false");
 		}
@@ -1498,10 +1554,14 @@ struct MyPlotWidget {
 		extern(C) static void check_fit_zoom_toggled(GtkToggleButton* self,  gpointer user_data) {
 			ui.winautozoom(*(cast(string*)user_data), gtk_check_button_get_active(cast(GtkCheckButton*)self)?"true":"false");
 		}
+		extern(C) static void check_margin_toggled(GtkToggleButton* self,  gpointer user_data) {
+			ui.winmargin(*(cast(string*)user_data), gtk_check_button_get_active(cast(GtkCheckButton*)self)?"true":"false");
+		}
 		g_signal_connect(check_fit_x, "toggled", &check_fit_x_toggled, cast(void*)&window_name);
 		g_signal_connect(check_fit_y, "toggled", &check_fit_y_toggled, cast(void*)&window_name);
 		g_signal_connect(check_fit_z, "toggled", &check_fit_z_toggled, cast(void*)&window_name);
 		g_signal_connect(check_fit_zoom, "toggled", &check_fit_zoom_toggled, cast(void*)&window_name);
+		g_signal_connect(check_margin, "toggled", &check_margin_toggled, cast(void*)&window_name);
 
 		// logscale for all 3 axis
 		label_log = cast(GtkLabel*)gtk_label_new("log:");
@@ -1542,6 +1602,7 @@ struct MyPlotWidget {
 		gtk_box_append(box_log, cast(GtkWidget*)check_log_x);
 		gtk_box_append(box_log, cast(GtkWidget*)check_log_y);
 		gtk_box_append(box_log, cast(GtkWidget*)check_log_z);
+		gtk_box_append(box_log, cast(GtkWidget*)check_margin);
 
 		gtk_box_append(controls_box, cast(GtkWidget*)box_fit_log);
 
