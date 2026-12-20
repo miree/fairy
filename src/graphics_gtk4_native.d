@@ -2675,7 +2675,7 @@ struct MyPlotWidget {
 		switch(keyval) {
 			case '1': .. case '9': gtk_spin_button_set_value(Gtk4NativeGui.main_windows[name].plot_widget.spin_n_columns, keyval-'0'); break;
 			case 'u': ui.winrefresh(name);                                                                                             break;
-			case 'p': ui.winpoll(name);                                                                                                break;
+			case 'p': ui.winfastpoll(name);                                                                                                break;
 			case 'q': ui.winzoom(name,1*1.2);                                                                                          break;
 			case 'e': ui.winzoom(name,1/1.1666666666);                                                                                 break;
 			case 'a': ui.winmove(name,'x',-0.2);                                                                                       break;
