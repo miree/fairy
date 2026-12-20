@@ -1493,7 +1493,11 @@ struct MyPlotWidget {
 		gtk_box_append(box_refresh, cast(GtkWidget*)check_fastrefresh);
 		gtk_box_append(box_refresh, cast(GtkWidget*)check_autorefresh);
 
-		button_refresh = cast(GtkButton*)gtk_button_new_with_label("refr.");
+		// Symbolic icons, same as graphics_gtk.d's own
+		// button_refresh/button_fit (its version(gtk4) branch uses
+		// setIconName with these same two icon names).
+		button_refresh = cast(GtkButton*)gtk_button_new();
+		gtk_button_set_icon_name(button_refresh, "view-refresh-symbolic");
 		gtk_widget_set_tooltip_text(cast(GtkWidget*)button_refresh, "redraw window ('u')");
 		// reduce padding top and bottom from button
 			//GtkCssProvider* provider = gtk_css_provider_new();
@@ -1512,7 +1516,8 @@ struct MyPlotWidget {
 		// "fit all visible items to canvas" - graphics_gtk.d's own
 		// button_fit (previously only reachable here via the 'f'
 		// keyboard shortcut, with no button of its own).
-		button_fit = cast(GtkButton*)gtk_button_new_with_label("fit.");
+		button_fit = cast(GtkButton*)gtk_button_new();
+		gtk_button_set_icon_name(button_fit, "zoom-fit-best-symbolic");
 		gtk_widget_set_tooltip_text(cast(GtkWidget*)button_fit, "fit all visible items to canvas ('f')");
 		gtk_widget_set_size_request(cast(GtkWidget*)button_fit,20,20);
 		extern(C) static void button_fit_clicked(GtkButton* self,  gpointer user_data) {
