@@ -83,6 +83,20 @@
 ###############################################################################
 
 ###############################################################################
+# Choose which project this builds against: elderpt (the original) or
+# elder (this repository's own rewrite) - `make -f makefile.gtk4_native
+# PROJECT=elder` switches fairy's own --d-version flag from elderpt to
+# elder, drops the elderpt-0.1 pkg-config dependency, and compiles
+# elder's own cpp/processor.cpp plus a handful of its own D sources
+# directly into fairy instead of linking a pre-built external library -
+# same PROJECT split as ../makefile.gtkd-di (see that file's own doc
+# comment for the full "why"; this mirrors it exactly, just for the
+# native-GTK4 backend instead of the GtkD one).
+###############################################################################
+PROJECT ?= elderpt
+ELDER_DIR = ..
+
+###############################################################################
 # Choose your D and C compilers
 ###############################################################################
 DC=ldc  # LDC on Arch Linux
@@ -95,12 +109,45 @@ CC=gcc
 ###############################################################################
 # .d source files for this backend: everything except the other GUI
 # backends' graphics_*.d modules (which pull in gtkd/allegro5/arsd and
-# aren't needed here) and the orphaned, unused gtk4_native.d (superseded by
-# graphics_gtk4_native.d, nothing imports it).
+# aren't needed here), the orphaned, unused gtk4_native.d (superseded by
+# graphics_gtk4_native.d, nothing imports it), and idle_sync_test.d
+# (that file's own doc comment: deliberately a STANDALONE program with
+# its own plain main(), built on its own by ../makefile's own
+# test-idle-sync target - combining its main() with app.d's own here,
+# the same wildcard-sweeps-up-everything issue this list already
+# exists to avoid for the other backends' graphics_*.d modules, is a
+# straight `Error: only one entry point 'main' is allowed`).
+#
+# elderpt.d/elder_support.d are the SAME split, PROJECT-wise:
+# elder_support.d's own doc comment calls itself "elder's own analog
+# of elderpt.d" - the two are mutually exclusive alternates (fairy.d's
+# own `version(elder)` gate imports exactly one of them), never both
+# at once. ../makefile.gtkd-di never has to exclude either explicitly:
+# it builds via `-i src/app.d` (auto-import, following fairy.d's own
+# version(elder) gate), so the UNUSED one's import is simply never
+# reached. This file lists every .d source explicitly instead (the
+# ImportC/MMX-vector comment at the top has the full "why" -
+# `-i` would also try to fully compile gtk4_import's own translation
+# unit) - so without an explicit exclusion here, the unused one still
+# gets compiled anyway, on its own, as its own translation unit, and
+# fails: elderpt.d's own `pragma(lib, "elderpt-0.1")` unconditionally
+# forces `-lelderpt-0.1` onto the LINKER regardless of what LD_FLAGS
+# says (confirmed directly - the exact same "pragma(lib) always wins"
+# issue ../makefile.gtkd-di's own big comment already documents for
+# GtkD's `pragma(lib, "gtkd-3")`), and elder_support.d's own `import
+# elder.processor`/`elder.engine`/... fail outright without
+# ELDER_IMPORT_FLAGS - this is the exact error that (before this
+# file's own PROJECT variable existed at all) `PROJECT=elder` hit.
 ###############################################################################
 ALL_D_SRC = $(wildcard src/*.d)
 EXCLUDE_D_SRC = src/graphics_gtk.d src/graphics_allegro5.d src/graphics_minigui.d \
-                src/graphics_minigui_gl.d src/graphics_gtk4.d src/gtk4_native.d
+                src/graphics_minigui_gl.d src/graphics_gtk4.d src/gtk4_native.d \
+                src/idle_sync_test.d
+ifeq ($(PROJECT),elder)
+EXCLUDE_D_SRC += src/elderpt.d
+else
+EXCLUDE_D_SRC += src/elder_support.d
+endif
 SRC = $(filter-out $(EXCLUDE_D_SRC),$(ALL_D_SRC))
 
 ifeq ($(DC),dmd)
@@ -126,28 +173,89 @@ endif
 
 # Replace -L with -L-L and -l with -L-l in pkg-config output
 # (all linker arguments start with -L for the D compilers LDC or DMD)
+# elderpt-0.1 belongs to the ORIGINAL elderpt project only - PROJECT=elder
+# drops it entirely (../makefile.gtkd-di's own LD_FLAGS split has the
+# full "why": a machine with elder but not the original elderpt
+# installed must not get a "Package elderpt-0.1 was not found" error).
+ifeq ($(PROJECT),elder)
+# --export-dynamic: elder plugin .so's resolve Processor:: methods via
+# dlopen() against THIS binary's own exported symbols, exactly like
+# ../makefile.gtkd-di's own PROJECT=elder case. -lstdc++/-ldl: cpp/
+# processor.cpp's own STL/exception/RTTI usage and dlopen() itself -
+# elderpt's own pre-built library apparently already pulls these in
+# transitively (the plain elderpt build below needs neither flag), but
+# elder's processor.cpp is compiled straight into this binary, not
+# linked from a pre-built library, so nothing else supplies them here.
+LD_FLAGS = `pkg-config --libs gtk4 epoxy gsl | sed -e 's/-L/-L-L/g' | sed -e 's/-l/-L-l/g'` \
+           -L-lasound -L-lX11 -L--export-dynamic -L-lstdc++ -L-ldl
+else
 LD_FLAGS = `pkg-config --libs gtk4 epoxy elderpt-0.1 gsl | sed -e 's/-L/-L-L/g' | sed -e 's/-l/-L-l/g'` \
            -L-lasound -L-lX11
+endif
 
 ifeq ($(DC),dmd)
-DFLAGS = -version=gtk4_native -version=elderpt 
-#DFLAGS = -version=gtk4_native -version=elderpt -O
+DFLAGS = -version=gtk4_native -version=$(PROJECT)
+#DFLAGS = -version=gtk4_native -version=$(PROJECT) -O
 else
 # ldc treats `-version=` as an abbreviation of `--version` (prints the
 # compiler version and exits), so it needs the `--d-version=` spelling
 # instead; dmd has no such ambiguity. `-O4` is an ldc/gdc-ism -- dmd's
 # optimizer flag is just `-O`.
-DFLAGS = --d-version=gtk4_native --d-version=elderpt -O4
-#DFLAGS = --d-version=gtk4_native --d-version=elderpt 
+DFLAGS = --d-version=gtk4_native --d-version=$(PROJECT) -O4
+#DFLAGS = --d-version=gtk4_native --d-version=$(PROJECT)
+endif
+
+# PROJECT=elder's own extra prerequisites/sources/import paths.
+# ../makefile.gtkd-di's own identically-named variables only need to
+# list parameter_store.d/event_injector.d/log_sink.d explicitly (this
+# file duplicates them rather than `include`-ing that one, the same
+# "each makefile here is self-contained" convention that file's own
+# doc comment already establishes) - because it builds via `-i
+# src/app.d` (auto-import), which follows every OTHER elder module
+# (engine.d, processor.d, the whole dsl/* chain, ...) on its own via
+# the import graph fairy.d's own version(elder) gate reaches. This
+# file never uses `-i` at all (the ImportC/MMX-vector comment at the
+# top has the full "why"), so nothing gets discovered automatically -
+# every elder module elder_support.d needs, transitively, has to be
+# named here explicitly. Same list ../Makefile's own tools/elder_demo
+# target already needs (engine + the full dsl/* chain) plus
+# viz_connector.d (elder_support.d's own doc comment: it registers a
+# VizConnector directly, which elder_demo never does).
+ELDER_IMPORT_FLAGS =
+ELDER_SOURCES =
+EXTRA_PREREQ =
+ifeq ($(PROJECT),elder)
+ELDER_IMPORT_FLAGS = -I$(ELDER_DIR)/source -J$(ELDER_DIR)/cpp
+ELDER_SOURCES = elder_processor.o \
+	$(ELDER_DIR)/source/elder/engine.d $(ELDER_DIR)/source/elder/event_processor.d \
+	$(ELDER_DIR)/source/elder/growable_hist1d.d $(ELDER_DIR)/source/elder/growable_hist2d.d \
+	$(ELDER_DIR)/source/elder/ratemeter.d $(ELDER_DIR)/source/elder/viz_connector.d \
+	$(ELDER_DIR)/source/elder/processor.d $(ELDER_DIR)/source/elder/cpp_mirror.d \
+	$(ELDER_DIR)/source/elder/precisetime.d $(ELDER_DIR)/source/elder/library_loader.d \
+	$(ELDER_DIR)/source/elder/parameter_store.d $(ELDER_DIR)/source/elder/argument_bridge.d \
+	$(ELDER_DIR)/source/elder/event_injector.d $(ELDER_DIR)/source/elder/log_sink.d \
+	$(ELDER_DIR)/source/elder/dsl/lexer.d $(ELDER_DIR)/source/elder/dsl/ast.d \
+	$(ELDER_DIR)/source/elder/dsl/eval.d $(ELDER_DIR)/source/elder/dsl/parser.d \
+	$(ELDER_DIR)/source/elder/dsl/printer.d $(ELDER_DIR)/source/elder/dsl/resolver.d \
+	$(ELDER_DIR)/source/elder/dsl/forexpand.d $(ELDER_DIR)/source/elder/dsl/loader.d
+EXTRA_PREREQ = elder_processor.o elder-plugins
 endif
 
 ###############################################################################
 # Main target
 ###############################################################################
-fairy: src/gtk4_import.o $(SRC) src/mbsapi/*.c
-	$(DC) -Isrc $(DC_PFLAGS) $(DFLAGS) -of=fairy \
-		$(SRC) src/mbsapi/*.c src/gtk4_import.o \
+fairy: src/gtk4_import.o $(SRC) src/mbsapi/*.c $(EXTRA_PREREQ)
+	$(DC) -Isrc $(ELDER_IMPORT_FLAGS) $(DC_PFLAGS) $(DFLAGS) -of=fairy \
+		$(SRC) src/mbsapi/*.c src/gtk4_import.o $(ELDER_SOURCES) \
 		$(LD_FLAGS)
+
+# PROJECT=elder's own build steps - ../makefile.gtkd-di's own
+# identically-named rules have the full "why" for each.
+elder_processor.o: $(ELDER_DIR)/cpp/processor.cpp $(ELDER_DIR)/cpp/processor.hpp
+	g++ -std=c++17 -fPIC -Wall -c $(ELDER_DIR)/cpp/processor.cpp -o elder_processor.o
+
+elder-plugins:
+	$(MAKE) -C $(ELDER_DIR) plugins/example/libelderexample.so plugins/mbs/libeldermbs.so plugins/example_d/libelderexample_d.so plugins/std/libelderstd.so
 
 # gtk4_import.c is compiled with the real C compiler, never with $(DC) --
 # see the comment at the top of this file.
@@ -155,4 +263,4 @@ src/gtk4_import.o: src/gtk4_import.c src/gtk4_import.h src/gdc_importc.h
 	$(CC) -c $(CC_CFLAGS) $< -o $@
 
 clean:
-	rm -f fairy src/gtk4_import.o src/*.i *.lst
+	rm -f fairy *.o src/gtk4_import.o src/*.i *.lst
