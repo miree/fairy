@@ -266,6 +266,22 @@ private:
 	GSimpleAction*  menu_action_window_close;
 	GSimpleAction*  menu_action_session_open;
 	GSimpleAction*  menu_action_session_save;
+	GSimpleAction*  menu_action_session_save_as;
+	GSimpleAction*  menu_action_open_filehistogram;
+	GSimpleAction*  menu_action_open_filemfile;
+	GSimpleAction*  menu_action_open_filexydata;
+	GSimpleAction*  menu_action_import_histogram;
+	GSimpleAction*  menu_action_import_xydata;
+	// one parameterized action each for the fontsize/marginx/marginy/color/palette
+	// submenus, instead of 27 near-identical GSimpleActions - same pattern as
+	// MyItemView's fit_action/project_bg_action/integrate_action.
+	GSimpleAction*  menu_action_fontsize;
+	GSimpleAction*  menu_action_marginx;
+	GSimpleAction*  menu_action_marginy;
+	GSimpleAction*  menu_action_color;
+	GSimpleAction*  menu_action_palette;
+	GSimpleAction*  menu_action_keyboard_shortcuts;
+	GSimpleAction*  menu_action_about;
 
 	string[]        fairy_quit_accels;
 	const(char*)[]  fairy_quit_accels_;
@@ -369,45 +385,223 @@ private:
 		g_signal_connect(menu_action_session_open, "activate", &menu_action_session_open_activate_callback, cast(void*)this);
 		g_action_map_add_action(cast(GActionMap*)window, cast(GAction*)menu_action_session_open);
 
-		// save session
+		// save session (write to the already-known session file, no dialog -
+		// matching graphics_gtk.d's own plain "save session" entry; the
+		// previous behavior here - always prompting for a filename - is now
+		// "save session as" below instead)
 		menu_action_session_save = g_simple_action_new("save_session", null);
-		static extern(C) void on_session_save_response(GtkDialog* dialog, int response) {
-			import std.stdio, std.conv;
-			stderr.writeln("on_session_save_response");
-			if (response == GTK_RESPONSE_ACCEPT) {
-				auto chooser = cast(GtkFileChooser*)dialog;
-				GFile* file = gtk_file_chooser_get_file(chooser);
-				string pathname = g_file_get_path(file).to!string;
-				writeln("on_session_save_response: ", pathname);
-				import ui;
-				ui.session_save(pathname);
-				g_object_unref(file);
-			} else {
-				writeln("no accept");
-			}
-			gtk_window_destroy(cast(GtkWindow*)dialog);
-		}
 		static extern(C) void menu_action_session_save_activate_callback(GSimpleAction* self, GVariant* parameter, gpointer user_data) {
-			//auto window = cast(MainWindow)user_data;
-			GtkFileChooserAction action = GTK_FILE_CHOOSER_ACTION_SAVE;
-			auto window = cast(MainWindow)user_data;
-			GtkWidget* dialog = gtk_file_chooser_dialog_new("Open File", window.window, action,
-				                                            "Save", GTK_RESPONSE_ACCEPT,
-				                                            null);
-
-			gtk_window_present(cast(GtkWindow*)dialog);
-			g_signal_connect(dialog, "response", &on_session_save_response, null);
+			import fairy;
+			fairy.session.write_to_file();
 		}
 		g_signal_connect(menu_action_session_save, "activate", &menu_action_session_save_activate_callback, cast(void*)this);
 		g_action_map_add_action(cast(GActionMap*)window, cast(GAction*)menu_action_session_save);
 
+		// save session as
+		menu_action_session_save_as = g_simple_action_new("save_session_as", null);
+		static extern(C) void on_session_save_as_response(GtkDialog* dialog, int response) {
+			import std.stdio, std.conv;
+			if (response == GTK_RESPONSE_ACCEPT) {
+				auto chooser = cast(GtkFileChooser*)dialog;
+				GFile* file = gtk_file_chooser_get_file(chooser);
+				string pathname = g_file_get_path(file).to!string;
+				writeln("on_session_save_as_response: ", pathname);
+				import ui;
+				ui.session_save(pathname);
+				g_object_unref(file);
+			}
+			gtk_window_destroy(cast(GtkWindow*)dialog);
+		}
+		static extern(C) void menu_action_session_save_as_activate_callback(GSimpleAction* self, GVariant* parameter, gpointer user_data) {
+			GtkFileChooserAction action = GTK_FILE_CHOOSER_ACTION_SAVE;
+			auto window = cast(MainWindow)user_data;
+			GtkWidget* dialog = gtk_file_chooser_dialog_new("choose session name", window.window, action,
+				                                            "Save", GTK_RESPONSE_ACCEPT,
+				                                            null);
+
+			gtk_window_present(cast(GtkWindow*)dialog);
+			g_signal_connect(dialog, "response", &on_session_save_as_response, null);
+		}
+		g_signal_connect(menu_action_session_save_as, "activate", &menu_action_session_save_as_activate_callback, cast(void*)this);
+		g_action_map_add_action(cast(GActionMap*)window, cast(GAction*)menu_action_session_save_as);
+
+		// open histogram file / mfile LC histogram / CSV data file, and import
+		// histogram / xydata - 5 near-identical multi-select "open" dialogs,
+		// each just handing every chosen file to a different ui.* function -
+		// see open_multi_file_dialog() below.
+		menu_action_open_filehistogram = g_simple_action_new("open_filehistogram", null);
+		static extern(C) void menu_action_open_filehistogram_activate_callback(GSimpleAction* self, GVariant* parameter, gpointer user_data) {
+			import ui;
+			open_multi_file_dialog(cast(MainWindow)user_data, "choose histogram file(s)", null, null, &ui.filehistogram);
+		}
+		g_signal_connect(menu_action_open_filehistogram, "activate", &menu_action_open_filehistogram_activate_callback, cast(void*)this);
+		g_action_map_add_action(cast(GActionMap*)window, cast(GAction*)menu_action_open_filehistogram);
+
+		menu_action_open_filemfile = g_simple_action_new("open_filemfile", null);
+		static extern(C) void menu_action_open_filemfile_activate_callback(GSimpleAction* self, GVariant* parameter, gpointer user_data) {
+			import ui;
+			open_multi_file_dialog(cast(MainWindow)user_data, "choose mfile LC matrix file(s)", null, null, &ui.filemfile);
+		}
+		g_signal_connect(menu_action_open_filemfile, "activate", &menu_action_open_filemfile_activate_callback, cast(void*)this);
+		g_action_map_add_action(cast(GActionMap*)window, cast(GAction*)menu_action_open_filemfile);
+
+		menu_action_open_filexydata = g_simple_action_new("open_filexydata", null);
+		static extern(C) void menu_action_open_filexydata_activate_callback(GSimpleAction* self, GVariant* parameter, gpointer user_data) {
+			import ui;
+			open_multi_file_dialog(cast(MainWindow)user_data, "choose CSV x,y[,error] file(s)", ["*.csv"], "*.csv", &ui.filexydata);
+		}
+		g_signal_connect(menu_action_open_filexydata, "activate", &menu_action_open_filexydata_activate_callback, cast(void*)this);
+		g_action_map_add_action(cast(GActionMap*)window, cast(GAction*)menu_action_open_filexydata);
+
+		menu_action_import_histogram = g_simple_action_new("open_import_histogram", null);
+		static extern(C) void menu_action_import_histogram_activate_callback(GSimpleAction* self, GVariant* parameter, gpointer user_data) {
+			import ui;
+			open_multi_file_dialog(cast(MainWindow)user_data, "choose histogram file(s) to import", null, null, &ui.import_histogram);
+		}
+		g_signal_connect(menu_action_import_histogram, "activate", &menu_action_import_histogram_activate_callback, cast(void*)this);
+		g_action_map_add_action(cast(GActionMap*)window, cast(GAction*)menu_action_import_histogram);
+
+		menu_action_import_xydata = g_simple_action_new("open_import_xydata", null);
+		static extern(C) void menu_action_import_xydata_activate_callback(GSimpleAction* self, GVariant* parameter, gpointer user_data) {
+			import ui;
+			open_multi_file_dialog(cast(MainWindow)user_data, "choose CSV x,y[,error] file(s) to import", ["*.csv"], "*.csv", &ui.import_xydata);
+		}
+		g_signal_connect(menu_action_import_xydata, "activate", &menu_action_import_xydata_activate_callback, cast(void*)this);
+		g_action_map_add_action(cast(GActionMap*)window, cast(GAction*)menu_action_import_xydata);
+
+		// canvas fontsize / margin x / margin y / 1D histogram color / 2D
+		// histogram palette submenus - one parameterized action each (string
+		// target) instead of 27 near-identical GSimpleActions.
+		menu_action_fontsize = g_simple_action_new("winfontsize", g_variant_type_new("s"));
+		static extern(C) void menu_action_fontsize_activate_callback(GSimpleAction* self, GVariant* parameter, gpointer user_data) {
+			auto window = cast(MainWindow)user_data;
+			size_t len; const(char)* cstr = g_variant_get_string(parameter, &len);
+			import std.conv; string target = cast(string)(cstr[0..len].idup);
+			import ui;
+			ui.winfontsize(window.name, target.to!int);
+		}
+		g_signal_connect(menu_action_fontsize, "activate", &menu_action_fontsize_activate_callback, cast(void*)this);
+		g_action_map_add_action(cast(GActionMap*)window, cast(GAction*)menu_action_fontsize);
+
+		menu_action_marginx = g_simple_action_new("winmarginx", g_variant_type_new("s"));
+		static extern(C) void menu_action_marginx_activate_callback(GSimpleAction* self, GVariant* parameter, gpointer user_data) {
+			auto window = cast(MainWindow)user_data;
+			size_t len; const(char)* cstr = g_variant_get_string(parameter, &len);
+			import std.conv; string target = cast(string)(cstr[0..len].idup);
+			import ui;
+			ui.winmarginx(window.name, target.to!double);
+		}
+		g_signal_connect(menu_action_marginx, "activate", &menu_action_marginx_activate_callback, cast(void*)this);
+		g_action_map_add_action(cast(GActionMap*)window, cast(GAction*)menu_action_marginx);
+
+		menu_action_marginy = g_simple_action_new("winmarginy", g_variant_type_new("s"));
+		static extern(C) void menu_action_marginy_activate_callback(GSimpleAction* self, GVariant* parameter, gpointer user_data) {
+			auto window = cast(MainWindow)user_data;
+			size_t len; const(char)* cstr = g_variant_get_string(parameter, &len);
+			import std.conv; string target = cast(string)(cstr[0..len].idup);
+			import ui;
+			ui.winmarginy(window.name, target.to!double);
+		}
+		g_signal_connect(menu_action_marginy, "activate", &menu_action_marginy_activate_callback, cast(void*)this);
+		g_action_map_add_action(cast(GActionMap*)window, cast(GAction*)menu_action_marginy);
+
+		menu_action_color = g_simple_action_new("wincolor", g_variant_type_new("s"));
+		static extern(C) void menu_action_color_activate_callback(GSimpleAction* self, GVariant* parameter, gpointer user_data) {
+			auto window = cast(MainWindow)user_data;
+			size_t len; const(char)* cstr = g_variant_get_string(parameter, &len);
+			string target = cast(string)(cstr[0..len].idup);
+			import ui;
+			ui.wincolor(window.name, target);
+		}
+		g_signal_connect(menu_action_color, "activate", &menu_action_color_activate_callback, cast(void*)this);
+		g_action_map_add_action(cast(GActionMap*)window, cast(GAction*)menu_action_color);
+
+		menu_action_palette = g_simple_action_new("winpalette", g_variant_type_new("s"));
+		static extern(C) void menu_action_palette_activate_callback(GSimpleAction* self, GVariant* parameter, gpointer user_data) {
+			auto window = cast(MainWindow)user_data;
+			size_t len; const(char)* cstr = g_variant_get_string(parameter, &len);
+			string target = cast(string)(cstr[0..len].idup);
+			import ui;
+			ui.winpalette(window.name, target);
+		}
+		g_signal_connect(menu_action_palette, "activate", &menu_action_palette_activate_callback, cast(void*)this);
+		g_action_map_add_action(cast(GActionMap*)window, cast(GAction*)menu_action_palette);
+
+		// keyboard shortcuts / about fairy - both singleton windows, same
+		// convention as ElderWindow's own open_or_present()
+		menu_action_keyboard_shortcuts = g_simple_action_new("show_keyboard_shortcuts", null);
+		static extern(C) void menu_action_keyboard_shortcuts_activate_callback(GSimpleAction* self, GVariant* parameter, gpointer user_data) {
+			auto window = cast(MainWindow)user_data;
+			KeyboardShortcutWindow.open_or_present(window.application);
+		}
+		g_signal_connect(menu_action_keyboard_shortcuts, "activate", &menu_action_keyboard_shortcuts_activate_callback, cast(void*)this);
+		g_action_map_add_action(cast(GActionMap*)window, cast(GAction*)menu_action_keyboard_shortcuts);
+
+		menu_action_about = g_simple_action_new("show_about_window", null);
+		static extern(C) void menu_action_about_activate_callback(GSimpleAction* self, GVariant* parameter, gpointer user_data) {
+			auto window = cast(MainWindow)user_data;
+			AboutWindow.open_or_present(window.application);
+		}
+		g_signal_connect(menu_action_about, "activate", &menu_action_about_activate_callback, cast(void*)this);
+		g_action_map_add_action(cast(GActionMap*)window, cast(GAction*)menu_action_about);
+
 
 		menu_top = cast(GMenu*)g_menu_new();
-		g_menu_append(menu_top, "new window",     "win.new_window");
-		g_menu_append(menu_top, "close window",     "win.close_window");
-		g_menu_append(menu_top, "open session",    "win.open_session");
-		g_menu_append(menu_top, "save session",    "win.save_session");
-		g_menu_append(menu_top, "quit program",    "win.quit_fairy");
+		g_menu_append(menu_top, "new window",              "win.new_window");
+		g_menu_append(menu_top, "close window",            "win.close_window");
+		g_menu_append(menu_top, "save session",            "win.save_session");
+		g_menu_append(menu_top, "save session as",         "win.save_session_as");
+		g_menu_append(menu_top, "open session",            "win.open_session");
+		g_menu_append(menu_top, "open histogram file",      "win.open_filehistogram");
+		g_menu_append(menu_top, "open mfile LC histogram",  "win.open_filemfile");
+		g_menu_append(menu_top, "open CSV data file",       "win.open_filexydata");
+		g_menu_append(menu_top, "import histogram",         "win.open_import_histogram");
+		g_menu_append(menu_top, "import xydata",            "win.open_import_xydata");
+
+		{
+			GMenu* fontsize_submenu = cast(GMenu*)g_menu_new();
+			g_menu_append(fontsize_submenu, "10", "win.winfontsize::10");
+			g_menu_append(fontsize_submenu, "15", "win.winfontsize::15");
+			g_menu_append(fontsize_submenu, "20", "win.winfontsize::20");
+			g_menu_append(fontsize_submenu, "25", "win.winfontsize::25");
+			g_menu_append(fontsize_submenu, "30", "win.winfontsize::30");
+			g_menu_append_submenu(menu_top, "canvas fontsize", cast(GMenuModel*)fontsize_submenu);
+
+			GMenu* marginsize_submenu = cast(GMenu*)g_menu_new();
+			g_menu_append(marginsize_submenu, "x: 0%",   "win.winmarginx::0");
+			g_menu_append(marginsize_submenu, "x: 10%",  "win.winmarginx::10");
+			g_menu_append(marginsize_submenu, "x: 20%",  "win.winmarginx::20");
+			g_menu_append(marginsize_submenu, "x: 50%",  "win.winmarginx::50");
+			g_menu_append(marginsize_submenu, "x: 100%", "win.winmarginx::100");
+			g_menu_append(marginsize_submenu, "y: 0%",   "win.winmarginy::0");
+			g_menu_append(marginsize_submenu, "y: 10%",  "win.winmarginy::10");
+			g_menu_append(marginsize_submenu, "y: 20%",  "win.winmarginy::20");
+			g_menu_append(marginsize_submenu, "y: 50%",  "win.winmarginy::50");
+			g_menu_append(marginsize_submenu, "y: 100%", "win.winmarginy::100");
+			g_menu_append_submenu(menu_top, "margin size", cast(GMenuModel*)marginsize_submenu);
+
+			GMenu* color_submenu = cast(GMenu*)g_menu_new();
+			g_menu_append(color_submenu, "teal",   "win.wincolor::teal");
+			g_menu_append(color_submenu, "blue",   "win.wincolor::blue");
+			g_menu_append(color_submenu, "red",    "win.wincolor::red");
+			g_menu_append(color_submenu, "green",  "win.wincolor::green");
+			g_menu_append(color_submenu, "purple", "win.wincolor::purple");
+			g_menu_append(color_submenu, "yellow", "win.wincolor::yellow");
+			g_menu_append(color_submenu, "black",  "win.wincolor::black");
+			g_menu_append_submenu(menu_top, "1D histogram color", cast(GMenuModel*)color_submenu);
+
+			GMenu* palette_submenu = cast(GMenu*)g_menu_new();
+			g_menu_append(palette_submenu, "viridis",   "win.winpalette::viridis");
+			g_menu_append(palette_submenu, "grayscale", "win.winpalette::grayscale");
+			g_menu_append(palette_submenu, "bluish",    "win.winpalette::bluish");
+			g_menu_append(palette_submenu, "rainbow",   "win.winpalette::rainbow");
+			g_menu_append(palette_submenu, "hot",       "win.winpalette::hot");
+			g_menu_append_submenu(menu_top, "2D histogram palette", cast(GMenuModel*)palette_submenu);
+		}
+
+		g_menu_append(menu_top, "keyboard shortcuts", "win.show_keyboard_shortcuts");
+		g_menu_append(menu_top, "about fairy",        "win.show_about_window");
+		g_menu_append(menu_top, "quit program",       "win.quit_fairy");
 
 		menu_popover = cast(GtkPopoverMenu*)gtk_popover_menu_new_from_model(cast(GMenuModel*)menu_top);
 		//gtk_popover_menu_set_position(menu_popover, GTK_POS_BOTTOM);
@@ -417,11 +611,21 @@ private:
 
 		gtk_button_set_icon_name(button_menu_open, "open-menu-symbolic");
 		gtk_header_bar_pack_start(header_bar, cast(GtkWidget*)button_menu_open);
-		static extern(C) void button_menu_open_clicked_callback(GSimpleAction* self, GVariant* parameter, gpointer user_data) {
+		// GtkButton's "clicked" signal passes (GtkButton* self, gpointer
+		// user_data) - only 2 arguments. The previous signature here had 3
+		// parameters (self, parameter, user_data), matching a GSimpleAction
+		// "activate" callback instead - so "user_data" was actually reading
+		// whatever garbage happened to be in an argument register GTK never
+		// set, not the real menu_popover pointer. Harmless-looking with the
+		// old gtk_widget_set_visible() call (no type check, so it silently
+		// no-opped on the garbage pointer instead of ever showing the real
+		// popover); gtk_popover_popup()'s GTK_IS_POPOVER() assertion is what
+		// actually caught it.
+		static extern(C) void button_menu_open_clicked_callback(GtkButton* self, gpointer user_data) {
 			import std.stdio;
 			writeln("clicked callback");
-			auto menu_popover = cast(GtkWidget*)user_data;
-			gtk_widget_set_visible(menu_popover, true);
+			auto menu_popover = cast(GtkPopover*)user_data;
+			gtk_popover_popup(menu_popover);
 		}
 		g_signal_connect(button_menu_open, "clicked", &button_menu_open_clicked_callback, menu_popover);
 
@@ -532,6 +736,68 @@ private:
 	}	
 	void close() {
 		gtk_window_close(cast(GtkWindow*)window);
+	}
+
+	// Carries which ui.* function to hand each chosen file to across the
+	// async gap between opening a multi-select "open" dialog and its
+	// "response" signal - see open_multi_file_dialog() below.
+	static class FileOpenContext {
+		string function(string) @trusted ui_call;
+		this(string function(string) @trusted fn) { ui_call = fn; }
+	}
+
+	// Opens a multi-select "open" dialog, optionally filtered to the given
+	// glob patterns (plus an "all files" fallback filter) - the same
+	// pattern ElderWindow's own mbs_source_choose_clicked_callback already
+	// uses, generalized here since graphics_gtk.d has 5 near-identical
+	// "open histogram/mfile/CSV file(s) [to import]" actions that only
+	// differ in title, optional filter, and which ui.* function each
+	// chosen file is handed to.
+	static void open_multi_file_dialog(MainWindow window, string title, string[] patterns, string filter_name, string function(string) @trusted ui_call)
+	{
+		GtkWidget* dialog = gtk_file_chooser_dialog_new(title.toStringz, window.window,
+			GTK_FILE_CHOOSER_ACTION_OPEN, "Open", GTK_RESPONSE_ACCEPT, null);
+		auto chooser = cast(GtkFileChooser*)dialog;
+		gtk_file_chooser_set_select_multiple(chooser, true);
+		if (patterns.length > 0) {
+			auto filter = cast(GtkFileFilter*)gtk_file_filter_new();
+			foreach (p; patterns) gtk_file_filter_add_pattern(filter, p.toStringz);
+			gtk_file_filter_set_name(filter, filter_name.toStringz);
+			gtk_file_chooser_add_filter(chooser, filter);
+			auto all_filter = cast(GtkFileFilter*)gtk_file_filter_new();
+			gtk_file_filter_add_pattern(all_filter, "*");
+			gtk_file_filter_set_name(all_filter, "all files");
+			gtk_file_chooser_add_filter(chooser, all_filter);
+		}
+		gtk_window_present(cast(GtkWindow*)dialog);
+		g_signal_connect(dialog, "response", &open_multi_file_dialog_response_callback, cast(void*)new FileOpenContext(ui_call));
+	}
+	extern(C) static void open_multi_file_dialog_response_callback(GtkDialog* dialog, int response, gpointer user_data)
+	{
+		auto ctx = cast(FileOpenContext)user_data;
+		if (response == GTK_RESPONSE_ACCEPT) {
+			auto chooser = cast(GtkFileChooser*)dialog;
+			GListModel* files = gtk_file_chooser_get_files(chooser);
+			import std.conv : to;
+			import std.file : getcwd;
+			import std.string : startsWith;
+			string cwd = getcwd();
+			uint n = g_list_model_get_n_items(files);
+			foreach (i; 0 .. n) {
+				GFile* f = cast(GFile*) g_list_model_get_item(files, i);
+				string path = g_file_get_path(f).to!string;
+				if (path.startsWith(cwd ~ "/")) path = path[cwd.length + 1 .. $];
+				g_object_unref(f);
+				try {
+					ctx.ui_call(path);
+				} catch (Exception e) {
+					import std.stdio;
+					writeln(path, ": ", e.msg);
+				}
+			}
+			g_object_unref(files);
+		}
+		gtk_window_destroy(cast(GtkWindow*)dialog);
 	}
 	extern(C) static void hide_callback(GtkWidget*, gpointer user_data) {
 		import fairy;
@@ -3147,6 +3413,144 @@ class PropertiesWindow
 		bool ctrl = (state & GDK_CONTROL_MASK) != 0;
 		if (!ctrl) return false;
 		auto self = cast(PropertiesWindow)user_data;
+		if (keyval == 'w') { gtk_window_close(self.window); return true; }
+		if (keyval == 'q') { import ui; ui.quit(); return true; }
+		return false;
+	}
+}
+
+// Ported from graphics_gtk.d's own KeyboardShortcutWindow. Singleton, same
+// convention as ElderWindow's own open_or_present().
+class KeyboardShortcutWindow
+{
+	static KeyboardShortcutWindow instance = null;
+	static void open_or_present(GtkApplication* application)
+	{
+		if (instance is null) instance = new KeyboardShortcutWindow(application);
+		else                  gtk_window_present(instance.window);
+	}
+
+	GtkWindow* window;
+	GtkEventControllerKey* key_controller;
+
+	private static GtkLabel* monospace_row(string text) {
+		auto label = cast(GtkLabel*)gtk_label_new(null);
+		gtk_label_set_markup(label, ("<span font_desc='Monospace 12'>" ~ text ~ "</span>").toStringz);
+		gtk_label_set_xalign(label, 0);
+		return label;
+	}
+
+	this(GtkApplication* application)
+	{
+		window = cast(GtkWindow*)gtk_application_window_new(application);
+		gtk_window_set_title(window, "keyboard shortcuts".toStringz);
+		g_signal_connect(window, "hide", &hide_callback, cast(void*)this);
+
+		key_controller = cast(GtkEventControllerKey*)gtk_event_controller_key_new();
+		g_signal_connect(key_controller, "key-pressed", &key_pressed_callback, cast(void*)this);
+		gtk_widget_add_controller(cast(GtkWidget*)window, cast(GtkEventController*)key_controller);
+
+		auto box = cast(GtkBox*)gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+		gtk_box_append(box, cast(GtkWidget*)monospace_row(" key       action                                                                        "));
+		gtk_box_append(box, cast(GtkWidget*)monospace_row("-----------------------------------------------------------------------------------------"));
+		gtk_box_append(box, cast(GtkWidget*)monospace_row(" Ctrl-n    open new window                                                               "));
+		gtk_box_append(box, cast(GtkWidget*)monospace_row(" Ctrl-w    close window                                                                  "));
+		gtk_box_append(box, cast(GtkWidget*)monospace_row(" Ctrl-q    quit program                                                                  "));
+		gtk_box_append(box, cast(GtkWidget*)monospace_row("   u       update content                                                                "));
+		gtk_box_append(box, cast(GtkWidget*)monospace_row("   p       toggle poll mode (aka auto update)                                            "));
+		gtk_box_append(box, cast(GtkWidget*)monospace_row("   f       fit viewport to content                                                       "));
+		gtk_box_append(box, cast(GtkWidget*)monospace_row("   x       toggle auto fit mode on x axis                                                "));
+		gtk_box_append(box, cast(GtkWidget*)monospace_row("   y       toggle auto fit mode on y axis                                                "));
+		gtk_box_append(box, cast(GtkWidget*)monospace_row("   z       toggle auto fit mode on z axis                                                "));
+		gtk_box_append(box, cast(GtkWidget*)monospace_row("   l       toggle logscale mode (affects y or z axis)                                    "));
+		gtk_box_append(box, cast(GtkWidget*)monospace_row("   g       toggle grid                                                                   "));
+		gtk_box_append(box, cast(GtkWidget*)monospace_row("   i       toggle fill mode for 1D histograms                                            "));
+		gtk_box_append(box, cast(GtkWidget*)monospace_row("   t       toggle statistics display for 1D histograms                                   "));
+		gtk_box_append(box, cast(GtkWidget*)monospace_row("   m       toggle zoom mode (only filled bins are considered when fitting the viewport)  "));
+		gtk_box_append(box, cast(GtkWidget*)monospace_row("   o       overlay mode (no tiling, all histograms are drawn on top of each other)       "));
+		gtk_box_append(box, cast(GtkWidget*)monospace_row("   r       row-major mode                                                                "));
+		gtk_box_append(box, cast(GtkWidget*)monospace_row("   c       column-major mode                                                             "));
+		gtk_box_append(box, cast(GtkWidget*)monospace_row(" 1...9     set number of rows/columns in row-/column-major mode                          "));
+		gtk_box_append(box, cast(GtkWidget*)monospace_row("   b       toggle color bar                                                              "));
+		gtk_box_append(box, cast(GtkWidget*)monospace_row(" a,s,d,w   navigate the viewport                                                         "));
+		gtk_box_append(box, cast(GtkWidget*)monospace_row("  e,q      zoom in/out                                                                   "));
+		gtk_window_set_child(window, cast(GtkWidget*)box);
+
+		gtk_window_present(window);
+	}
+
+	extern(C) static void hide_callback(GtkWidget* widget, gpointer user_data) {
+		KeyboardShortcutWindow.instance = null;
+	}
+	extern(C) static gboolean key_pressed_callback(GtkEventControllerKey* controller,
+		guint keyval, guint keycode, GdkModifierType state, gpointer user_data)
+	{
+		bool ctrl = (state & GDK_CONTROL_MASK) != 0;
+		if (!ctrl) return false;
+		auto self = cast(KeyboardShortcutWindow)user_data;
+		if (keyval == 'w') { gtk_window_close(self.window); return true; }
+		if (keyval == 'q') { import ui; ui.quit(); return true; }
+		return false;
+	}
+}
+
+// Ported from graphics_gtk.d's own AboutWindow. Singleton, same convention
+// as ElderWindow's own open_or_present().
+class AboutWindow
+{
+	static AboutWindow instance = null;
+	static void open_or_present(GtkApplication* application)
+	{
+		if (instance is null) instance = new AboutWindow(application);
+		else                  gtk_window_present(instance.window);
+	}
+
+	GtkWindow* window;
+	GtkEventControllerKey* key_controller;
+
+	this(GtkApplication* application)
+	{
+		window = cast(GtkWindow*)gtk_application_window_new(application);
+		gtk_window_set_title(window, "about fairy".toStringz);
+		g_signal_connect(window, "hide", &hide_callback, cast(void*)this);
+
+		key_controller = cast(GtkEventControllerKey*)gtk_event_controller_key_new();
+		g_signal_connect(key_controller, "key-pressed", &key_pressed_callback, cast(void*)this);
+		gtk_widget_add_controller(cast(GtkWidget*)window, cast(GtkEventController*)key_controller);
+
+		auto box = cast(GtkBox*)gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+		static immutable string[] lines = [
+			"",
+			"Fairy: Flexible Analysis of Ionizing Radiation Yields",
+			"Copyright (C) 2019-2026 Michael Reese",
+			"License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>",
+			"",
+			"This program is free software: you can redistribute it and/or modify",
+			"it under the terms of the GNU General Public License as published by",
+			"the Free Software Foundation, either version 3 of the License, or",
+			"(at your option) any later version.",
+			"",
+			"This program is distributed in the hope that it will be useful,",
+			"but WITHOUT ANY WARRANTY; without even the implied warranty of",
+			"MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the",
+			"GNU General Public License for more details.",
+			"",
+		];
+		foreach (line; lines) gtk_box_append(box, gtk_label_new(line.toStringz));
+		gtk_window_set_child(window, cast(GtkWidget*)box);
+
+		gtk_window_present(window);
+	}
+
+	extern(C) static void hide_callback(GtkWidget* widget, gpointer user_data) {
+		AboutWindow.instance = null;
+	}
+	extern(C) static gboolean key_pressed_callback(GtkEventControllerKey* controller,
+		guint keyval, guint keycode, GdkModifierType state, gpointer user_data)
+	{
+		bool ctrl = (state & GDK_CONTROL_MASK) != 0;
+		if (!ctrl) return false;
+		auto self = cast(AboutWindow)user_data;
 		if (keyval == 'w') { gtk_window_close(self.window); return true; }
 		if (keyval == 'q') { import ui; ui.quit(); return true; }
 		return false;
