@@ -746,6 +746,8 @@ struct MyItemView {
 	GSimpleAction* add_marker_action; // see create_marker() below
 	GSimpleAction* export_action; // see export_selected() below
 	GSimpleAction* integrate_action; // one parameterized action for the 3 constant/linear/quadratic-bg entries, see integrate_bg() below
+	GSimpleAction* properties_action; // see open_properties_for_selected() below
+	GSimpleAction* show_in_new_window_action; // see show_selected_in_new_window() below
 
 	GMenu*           menu;        // the menu structure
 	GtkPopoverMenu*  popup;       // the widget
@@ -1140,6 +1142,27 @@ struct MyItemView {
 		g_signal_connect(integrate_action, "activate", &integrate_action_activate_callback, cast(void*)main_window);
 		g_action_map_add_action(cast(GActionMap*)main_window.window, cast(GAction*)integrate_action);
 
+		// Opens a PropertiesWindow (one per selected item) for every
+		// selected item that has one, same as graphics_gtk.d's own
+		// open_properties_for_selected() - see below.
+		properties_action = cast(GSimpleAction*)g_simple_action_new("properties", null);
+		extern(C) static void properties_action_activate_callback(GSimpleAction* self, GVariant* parameter, gpointer user_data) {
+			MainWindow main_window = cast(MainWindow)user_data;
+			open_properties_for_selected(main_window);
+		}
+		g_signal_connect(properties_action, "activate", &properties_action_activate_callback, cast(void*)main_window);
+		g_action_map_add_action(cast(GActionMap*)main_window.window, cast(GAction*)properties_action);
+
+		// Opens a new window showing only the selected items, same as
+		// graphics_gtk.d's own show_selected_in_new_window() - see below.
+		show_in_new_window_action = cast(GSimpleAction*)g_simple_action_new("show_in_new_window", null);
+		extern(C) static void show_in_new_window_action_activate_callback(GSimpleAction* self, GVariant* parameter, gpointer user_data) {
+			MainWindow main_window = cast(MainWindow)user_data;
+			show_selected_in_new_window(main_window);
+		}
+		g_signal_connect(show_in_new_window_action, "activate", &show_in_new_window_action_activate_callback, cast(void*)main_window);
+		g_action_map_add_action(cast(GActionMap*)main_window.window, cast(GAction*)show_in_new_window_action);
+
 		// build the popup menu contents
 		menu = cast(GMenu*)g_menu_new();
 		//g_menu_append(menu, "show only selected","win.show_selected");
@@ -1427,12 +1450,14 @@ struct MyItemView {
 			g_menu_append(add_marker_submenu, "x-marker", "win.add_marker");
 			g_menu_append_submenu(menu, "add marker", cast(GMenuModel*)add_marker_submenu);
 		}
-		g_menu_append(menu, "show selected",     "win.show_all_selected");
-		g_menu_append(menu, "hide selected",     "win.hide_all_selected");
-		g_menu_append(menu, "reset selected",    "win.reset_all_selected");
-		g_menu_append(menu, "expand all",        "win.expand_all_recursive");
-		g_menu_append(menu, "remove selected",   "win.remove_all_selected");
-		g_menu_append(menu, "copy to clipboard", "win.itemname_to_clipboard");
+		g_menu_append(menu, "show selected",       "win.show_all_selected");
+		g_menu_append(menu, "show in new window",  "win.show_in_new_window");
+		g_menu_append(menu, "hide selected",       "win.hide_all_selected");
+		g_menu_append(menu, "reset selected",      "win.reset_all_selected");
+		g_menu_append(menu, "expand all",          "win.expand_all_recursive");
+		g_menu_append(menu, "remove selected",     "win.remove_all_selected");
+		g_menu_append(menu, "copy to clipboard",   "win.itemname_to_clipboard");
+		g_menu_append(menu, "properties",          "win.properties");
 
 		if (single_selected && any_exportable) {
 			g_menu_append(menu, "export", "win.export_selected");
@@ -1479,6 +1504,70 @@ struct MyItemView {
 
 		main_window.item_view.menu = menu;
 		gtk_popover_menu_set_menu_model(main_window.item_view.popup, cast(GMenuModel*)menu);
+	}
+
+	// Opens a PropertiesWindow (one per selected item) for every selected
+	// item that has one, ported from graphics_gtk.d's own
+	// open_properties_for_selected(). Always shown in the popup menu
+	// (see rebuild_popup_menu() above) - PropertiesWindow itself falls
+	// back to a "(this item has no editable properties)" label for an
+	// item with none, same as graphics_gtk.d.
+	static void open_properties_for_selected(MainWindow main_window)
+	{
+		import fairy;
+		import std.conv, std.algorithm;
+		for (int i = 0; i < g_list_model_get_n_items(cast(GListModel*)main_window.item_view.treelistmodel); ++i) {
+			if (!gtk_selection_model_is_selected(cast(GtkSelectionModel*)main_window.item_view.selection_model, i)) continue;
+			GtkTreeListRow* row = gtk_tree_list_model_get_row(main_window.item_view.treelistmodel, i);
+			auto str_obj  = cast(GtkStringObject*)gtk_tree_list_row_get_item(row);
+			const char* str = gtk_string_object_get_string(str_obj);
+			auto fullname = str.to!string;
+			fullname = fullname[6..$]; // strip the "fairy/" root prefix
+			if (!session.items.byKey.canFind(fullname)) continue;
+			new PropertiesWindow(main_window.application, session.items[fullname].item, fullname);
+		}
+	}
+
+	// Creates a new window showing only the selected items, ported from
+	// graphics_gtk.d's own show_selected_in_new_window().
+	static void show_selected_in_new_window(MainWindow main_window)
+	{
+		import fairy, ui;
+		import std.conv;
+		string[] names;
+		for (int i = 0; i < g_list_model_get_n_items(cast(GListModel*)main_window.item_view.treelistmodel); ++i) {
+			if (!gtk_selection_model_is_selected(cast(GtkSelectionModel*)main_window.item_view.selection_model, i)) continue;
+			GtkTreeListRow* row = gtk_tree_list_model_get_row(main_window.item_view.treelistmodel, i);
+			auto str_obj  = cast(GtkStringObject*)gtk_tree_list_row_get_item(row);
+			const char* str = gtk_string_object_get_string(str_obj);
+			auto fullname = str.to!string;
+			names ~= fullname[6..$]; // strip the "fairy/" root prefix
+		}
+		if (names.length == 0) return;
+
+		string window_name;
+		// same naming scheme as the "new window" action (win.new_window)
+		for (int i = 0; i < 100; ++i) {
+			try {
+				auto candidate = "window" ~ i.to!string;
+				ui.win(candidate);
+				window_name = candidate;
+				break;
+			} catch (Exception e) {
+				// window with this name was probably already present
+			}
+		}
+		if (window_name is null) return;
+
+		foreach(name; names) {
+			try {
+				ui.show(name, window_name, "true", false);
+			} catch (Exception e) {
+				import std.stdio;
+				writeln("cannot show " ~ name ~ ": " ~ e.msg);
+			}
+		}
+		ui.update_window_gui(window_name, true);
 	}
 
 	// Creates an x-axis marker (a draggable Value item) on the first
@@ -2734,6 +2823,192 @@ class CairoBackend : BackendInterface
 		cairo_show_text(cr, strz);
 	}
 
+}
+
+// Generic properties editor - builds its widgets purely from the selected
+// item's Data struct via item.d's @SERIALIZE+@EDITABLE introspection (see
+// item.d's FieldVisitor/HasProperties/visitEditableFields for how a Data
+// struct opts a field in). Ported from graphics_gtk.d's own
+// PropertiesFieldVisitor. Not a singleton: several of these can be open at
+// once, one per inspected item.
+import item;
+class PropertiesFieldVisitor : FieldVisitor {
+	GtkBox* container;
+	Item item;
+	int count = 0;
+	this(GtkBox* c, Item it) { container = c; item = it; }
+
+	// called after any field edit - bumps the item's version (without touching its data, so
+	// visualizers that cache by version pick up the change) and redraws. We don't know which
+	// window(s), if any, currently show this item, so just redraw all of them; this only runs
+	// on an explicit user edit in the properties window, not on every frame, so it's cheap
+	// enough to not special-case.
+	static void commit(Item item) {
+		import graphics; // for Visual
+		auto visual = cast(Visual)item;
+		if (visual !is null) visual.overrideVersion(visual.getVersion()+1);
+		import fairy;
+		fairy.redraw_windows();
+	}
+	private GtkBox* add_row(string name) {
+		auto row = cast(GtkBox*)gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+		auto label = cast(GtkLabel*)gtk_label_new(name.toStringz);
+		gtk_label_set_width_chars(label, 14);
+		gtk_label_set_xalign(label, 0);
+		gtk_box_append(row, cast(GtkWidget*)label);
+		gtk_box_append(container, cast(GtkWidget*)row);
+		return row;
+	}
+	// GtkSpinButton (and the GtkAdjustment backing it) doesn't cope well with a range anywhere
+	// near +-double.max/long.max/ulong.max -- observed as the widget rendering as a solid black
+	// rectangle instead of the usual entry+arrows. A bound this generous is already far outside
+	// any value a Data struct field in this project actually holds, while staying comfortably
+	// inside GtkAdjustment's own working range.
+	private enum double SPIN_RANGE = 1e15;
+
+	// context objects carrying the raw field pointer (and the owning Item,
+	// for commit()) across to each widget's own static callback - "static
+	// class" so they don't implicitly capture this outer PropertiesFieldVisitor.
+	static class IntContext    { int*    ptr; Item item; this(int* p, Item it)    { ptr=p; item=it; } }
+	static class LongContext   { long*   ptr; Item item; this(long* p, Item it)   { ptr=p; item=it; } }
+	static class UlongContext  { ulong*  ptr; Item item; this(ulong* p, Item it)  { ptr=p; item=it; } }
+	static class DoubleContext { double* ptr; Item item; this(double* p, Item it) { ptr=p; item=it; } }
+	static class BoolContext   { bool*   ptr; Item item; this(bool* p, Item it)   { ptr=p; item=it; } }
+	static class StringContext { string* ptr; Item item; this(string* p, Item it) { ptr=p; item=it; } }
+
+	override void field(string name, ref int value) {
+		++count;
+		auto row = add_row(name);
+		auto spin = cast(GtkSpinButton*)gtk_spin_button_new_with_range(cast(double)int.min, cast(double)int.max, 1);
+		gtk_spin_button_set_value(spin, value);
+		extern(C) static void changed(GtkSpinButton* self, gpointer user_data) {
+			auto ctx = cast(IntContext)user_data;
+			*ctx.ptr = gtk_spin_button_get_value_as_int(self);
+			commit(ctx.item);
+		}
+		g_signal_connect(spin, "value-changed", &changed, cast(void*)new IntContext(&value, item));
+		gtk_box_append(row, cast(GtkWidget*)spin);
+	}
+	override void field(string name, ref long value) {
+		++count;
+		auto row = add_row(name);
+		auto spin = cast(GtkSpinButton*)gtk_spin_button_new_with_range(-SPIN_RANGE, SPIN_RANGE, 1);
+		gtk_spin_button_set_value(spin, cast(double)value);
+		extern(C) static void changed(GtkSpinButton* self, gpointer user_data) {
+			auto ctx = cast(LongContext)user_data;
+			*ctx.ptr = cast(long)gtk_spin_button_get_value(self);
+			commit(ctx.item);
+		}
+		g_signal_connect(spin, "value-changed", &changed, cast(void*)new LongContext(&value, item));
+		gtk_box_append(row, cast(GtkWidget*)spin);
+	}
+	override void field(string name, ref ulong value) {
+		++count;
+		auto row = add_row(name);
+		auto spin = cast(GtkSpinButton*)gtk_spin_button_new_with_range(0.0, SPIN_RANGE, 1);
+		gtk_spin_button_set_value(spin, cast(double)value);
+		extern(C) static void changed(GtkSpinButton* self, gpointer user_data) {
+			auto ctx = cast(UlongContext)user_data;
+			*ctx.ptr = cast(ulong)gtk_spin_button_get_value(self);
+			commit(ctx.item);
+		}
+		g_signal_connect(spin, "value-changed", &changed, cast(void*)new UlongContext(&value, item));
+		gtk_box_append(row, cast(GtkWidget*)spin);
+	}
+	override void field(string name, ref double value) {
+		++count;
+		auto row = add_row(name);
+		auto spin = cast(GtkSpinButton*)gtk_spin_button_new_with_range(-SPIN_RANGE, SPIN_RANGE, 1);
+		gtk_spin_button_set_digits(spin, 6);
+		gtk_spin_button_set_value(spin, value);
+		extern(C) static void changed(GtkSpinButton* self, gpointer user_data) {
+			auto ctx = cast(DoubleContext)user_data;
+			*ctx.ptr = gtk_spin_button_get_value(self);
+			commit(ctx.item);
+		}
+		g_signal_connect(spin, "value-changed", &changed, cast(void*)new DoubleContext(&value, item));
+		gtk_box_append(row, cast(GtkWidget*)spin);
+	}
+	override void field(string name, ref bool value) {
+		++count;
+		auto row = add_row(name);
+		auto check = cast(GtkCheckButton*)gtk_check_button_new();
+		gtk_check_button_set_active(check, value);
+		extern(C) static void toggled(GtkCheckButton* self, gpointer user_data) {
+			auto ctx = cast(BoolContext)user_data;
+			*ctx.ptr = gtk_check_button_get_active(self) ? true : false;
+			commit(ctx.item);
+		}
+		g_signal_connect(check, "toggled", &toggled, cast(void*)new BoolContext(&value, item));
+		gtk_box_append(row, cast(GtkWidget*)check);
+	}
+	override void field(string name, ref string value) {
+		++count;
+		auto row = add_row(name);
+		auto entry = cast(GtkEntry*)gtk_entry_new();
+		gtk_editable_set_text(cast(GtkEditable*)entry, value.toStringz);
+		gtk_widget_set_hexpand(cast(GtkWidget*)entry, true);
+		// commit on Enter, not on every keystroke, to avoid redrawing mid-typing
+		extern(C) static void activated(GtkEntry* self, gpointer user_data) {
+			auto ctx = cast(StringContext)user_data;
+			import std.conv;
+			*ctx.ptr = gtk_editable_get_text(cast(GtkEditable*)self).to!string;
+			commit(ctx.item);
+		}
+		g_signal_connect(entry, "activate", &activated, cast(void*)new StringContext(&value, item));
+		gtk_box_append(row, cast(GtkWidget*)entry);
+	}
+}
+
+// Ported from graphics_gtk.d's own PropertiesWindow. Not a singleton
+// (graphics_gtk4_native.d's ElderWindow/KeyboardShortcutWindow-style
+// SingleWindow convention doesn't apply here): several can be open at
+// once, one per inspected item.
+class PropertiesWindow
+{
+	GtkWindow* window;
+	GtkEventControllerKey* key_controller;
+
+	this(GtkApplication* application, Item item, string itemname)
+	{
+		window = cast(GtkWindow*)gtk_application_window_new(application);
+		gtk_window_set_title(window, ("properties: " ~ itemname).toStringz);
+
+		key_controller = cast(GtkEventControllerKey*)gtk_event_controller_key_new();
+		g_signal_connect(key_controller, "key-pressed", &key_pressed_callback, cast(void*)this);
+		gtk_widget_add_controller(cast(GtkWidget*)window, cast(GtkEventController*)key_controller);
+
+		auto box = cast(GtkBox*)gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+		auto has_properties = cast(HasProperties)item;
+		int count = 0;
+		if (has_properties !is null) {
+			auto visitor = new PropertiesFieldVisitor(box, item);
+			has_properties.visitEditableFields(visitor);
+			count = visitor.count;
+		}
+		if (has_properties is null || count == 0) {
+			gtk_box_append(box, gtk_label_new("(this item has no editable properties)".toStringz));
+		}
+
+		auto scrolled = cast(GtkScrolledWindow*)gtk_scrolled_window_new();
+		gtk_scrolled_window_set_propagate_natural_width(scrolled, true);
+		gtk_scrolled_window_set_propagate_natural_height(scrolled, true);
+		gtk_scrolled_window_set_child(scrolled, cast(GtkWidget*)box);
+		gtk_window_set_child(window, cast(GtkWidget*)scrolled);
+
+		gtk_window_present(window);
+	}
+
+	extern(C) static gboolean key_pressed_callback(GtkEventControllerKey* controller,
+		guint keyval, guint keycode, GdkModifierType state, gpointer user_data)
+	{
+		bool ctrl = (state & GDK_CONTROL_MASK) != 0;
+		if (!ctrl) return false;
+		auto self = cast(PropertiesWindow)user_data;
+		if (keyval == 'w') { gtk_window_close(self.window); return true; }
+		if (keyval == 'q') { import ui; ui.quit(); return true; }
+		return false;
+	}
 }
 
 version(elder) {
