@@ -197,10 +197,23 @@ class Gtk4NativeGui : Gui {
 		foreach(name, ref canvas; session.windows) {
 			self.add_window(name, canvas);
 		}
+
+		// Reopen the elder control window if it was open when fairy
+		// last closed - same as graphics_gtk.d's own addOnActivate
+		// block (its own comment: "uncomment this to create the...
+		// window on gui startup if it was open before").
+		version(elder) {
+			import elder_support;
+			if (elder_support.state.winopen) ElderWindow.open_or_present(app);
+		}
 	}
 	extern(C) static void shutdown (GtkApplication *app, gpointer user_data) {
 		auto self = cast(Gtk4NativeGui)user_data;
 		foreach(name; main_windows.byKey) self.save_window(name);
+		version(elder) {
+			import elder_support;
+			if (ElderWindow.instance !is null) ElderWindow.instance.save_geometry();
+		}
 		import std.stdio;
 		stderr.writeln("Application shutdown");
 	}
@@ -224,6 +237,9 @@ private:
 	MyPlotWidget  plot_widget;
 
 	GtkButton*      button_menu_open;
+	version(elder) {
+		GtkButton* button_open_elder;
+	}
 	GMenu*          menu_top;
 	GtkPopoverMenu* menu_popover;
 	GSimpleAction*  menu_action_fairy_quit;
@@ -389,6 +405,18 @@ private:
 			gtk_widget_set_visible(menu_popover, true);
 		}
 		g_signal_connect(button_menu_open, "clicked", &button_menu_open_clicked_callback, menu_popover);
+
+		// Opens the elder control window (ElderWindow, below) - same
+		// header-bar button placement as graphics_gtk.d's own
+		// `version(elder) { open_elder = new Button("Elder"); ... }`.
+		version(elder) {
+			button_open_elder = cast(GtkButton*)gtk_button_new_with_label("Elder");
+			gtk_header_bar_pack_start(header_bar, cast(GtkWidget*)button_open_elder);
+			static extern(C) void button_open_elder_clicked_callback(GtkButton* self, gpointer user_data) {
+				ElderWindow.open_or_present(cast(GtkApplication*)user_data);
+			}
+			g_signal_connect(button_open_elder, "clicked", &button_open_elder_clicked_callback, cast(void*)app);
+		}
 		//application.setAccelsForAction("win.new_window", ["<Control>n"]);
 		new_window_accels   = ["<Control>n"];    new_window_accels_ = [ new_window_accels[0].ptr,   null ];
 		close_window_accels = ["<Control>w"];  close_window_accels_ = [ close_window_accels[0].ptr, null ];
@@ -1962,3 +1990,418 @@ class CairoBackend : BackendInterface
 	}
 
 }
+
+version(elder) {
+
+// =======================================================================
+// Elder control window - ported from graphics_gtk.d's own ElderWindow.
+//
+// graphics_gtk.d's own class has a `version(gtk3) { ... } else { //
+// nothing yet for gtk4 }` split - its own GTK4-via-GtkD branch was
+// NEVER implemented, so there is no existing GTK4 reference to copy
+// from, here or there. This port is written directly against that
+// file's GTK3 branch's own CONTROL FLOW (what ui.elder() calls happen,
+// in what order, gating which buttons/labels) - none of that is
+// GTK-version-specific, so none of it needed rethinking - only the
+// WIDGET code itself (GtkFileChooserButton has no GTK4 equivalent at
+// all, GtkRadioButton/the old signal-based Timeout API are gone too)
+// had to be written fresh, against this file's own already-established
+// native-GTK4-via-ImportC idioms (g_signal_connect(), extern(C) static
+// callbacks, g_timeout_add(), GtkFileChooserDialog - all already used
+// elsewhere in this same file for MainWindow's own "open/save session"
+// actions and MyPlotWidget's own keyboard handling, reused here
+// directly instead of inventing a second convention).
+//
+// One behavioral simplification from the original: the GTK3 version
+// recomputes "what should every label/button say" separately in FOUR
+// places (the constructor's own initial setup, and each of the three
+// button handlers, plus a fifth copy in the periodic status poll) -
+// refresh_from_status() below is that logic, written ONCE and called
+// from all of them, rather than kept duplicated four times over. The
+// actual mapping (which status shows which label, enables which
+// button) is unchanged line for line.
+class ElderWindow
+{
+	import elder_support;
+
+	static ElderWindow instance = null;
+
+	// Singleton, same convention graphics_gtk.d's own SingleWindow(T)
+	// template uses for every auxiliary window (KeyboardShortcutWindow,
+	// AboutWindow, this one, ...): open the one instance if none
+	// exists yet, otherwise just raise the existing one.
+	static void open_or_present(GtkApplication* application)
+	{
+		if (instance is null)
+			instance = new ElderWindow(application);
+		else
+			gtk_window_present(instance.window);
+	}
+
+	GtkWindow*                window;
+	GtkEventControllerKey*    key_controller;
+	GtkEntry*                 config_file_entry;
+	GtkButton*                config_file_choose_button;
+	GtkEntry*                 mbs_source_entry;
+	GtkButton*                mbs_source_choose_button;
+	GtkButton*                start_button;
+	GtkButton*                pause_button;
+	GtkButton*                stop_button;
+	GtkLabel*                 status_label;
+	GtkLabel*                 rate_label;
+
+	// Non-blocking "ask the background elder thread for its current
+	// source/rate" bookkeeping - exactly elder_support's own
+	// MsgGetCurrentSource/MsgGetRate request/reply pair, same
+	// at-most-one-request-in-flight discipline graphics_gtk.d's own
+	// check_and_update_status()/_rate_timeout use (never block this,
+	// the GUI's own, thread on a reply that might not come this tick).
+	int current_source_request_in_flight = 0;
+	string active_source;
+	int rate_request_in_flight = 0;
+
+	this(GtkApplication* application)
+	{
+		elder_support.state.winopen = true;
+
+		window = cast(GtkWindow*)gtk_application_window_new(application);
+		gtk_window_set_title(window, "Elder".toStringz);
+		gtk_window_set_default_size(window, 100, 100);
+		// Hidden, not destroyed, on close - same convention
+		// MainWindow's own windows use - so instance's own "hide"
+		// handler below (which drops the singleton, matching
+		// SingleWindow(T)'s own addOnHide behavior) is the only place
+		// that ever needs to run.
+		gtk_window_set_hide_on_close(window, true);
+		g_signal_connect(window, "hide",    &hide_callback,    cast(void*)this);
+		g_signal_connect(window, "realize", &realize_callback, cast(void*)this);
+
+		key_controller = cast(GtkEventControllerKey*)gtk_event_controller_key_new();
+		g_signal_connect(key_controller, "key-pressed", &key_pressed_callback, cast(void*)this);
+		gtk_widget_add_controller(cast(GtkWidget*)window, cast(GtkEventController*)key_controller);
+
+		auto box = cast(GtkBox*)gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+
+		// --- elder toplevel config file ---
+		auto config_file_box = cast(GtkBox*)gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+		gtk_box_append(config_file_box, gtk_label_new(" Elder toplevel config file: "));
+		config_file_entry = cast(GtkEntry*)gtk_entry_new();
+		gtk_editable_set_editable(cast(GtkEditable*)config_file_entry, false);
+		gtk_box_append(config_file_box, cast(GtkWidget*)config_file_entry);
+		config_file_choose_button = cast(GtkButton*)gtk_button_new_with_label("Choose...");
+		g_signal_connect(config_file_choose_button, "clicked", &config_file_choose_clicked_callback, cast(void*)this);
+		gtk_box_append(config_file_box, cast(GtkWidget*)config_file_choose_button);
+		gtk_box_append(box, cast(GtkWidget*)config_file_box);
+
+		// Only meaningful when fairy itself supplies the raw data
+		// (elder_support.d's own module doc comment, "mbsSources
+		// given" bullet) - a self-contained config (its own `source`
+		// statement) needs none of this; leaving it empty drives that
+		// path instead (ui.elder()'s own doc comment: "omit to drive
+		// a self-contained `source`-declaring config").
+		auto mbs_source_box = cast(GtkBox*)gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+		gtk_box_append(mbs_source_box, gtk_label_new(" MBS Source: "));
+		mbs_source_entry = cast(GtkEntry*)gtk_entry_new();
+		gtk_box_append(mbs_source_box, cast(GtkWidget*)mbs_source_entry);
+		mbs_source_choose_button = cast(GtkButton*)gtk_button_new_with_label("Choose file");
+		g_signal_connect(mbs_source_choose_button, "clicked", &mbs_source_choose_clicked_callback, cast(void*)this);
+		gtk_box_append(mbs_source_box, cast(GtkWidget*)mbs_source_choose_button);
+		gtk_box_append(box, cast(GtkWidget*)mbs_source_box);
+
+		// --- acquisition control ---
+		auto control_box = cast(GtkBox*)gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+		gtk_box_append(control_box, gtk_label_new(" Acquisition Control: "));
+		start_button = cast(GtkButton*)gtk_button_new_with_label("start");
+		g_signal_connect(start_button, "clicked", &start_clicked_callback, cast(void*)this);
+		gtk_box_append(control_box, cast(GtkWidget*)start_button);
+		pause_button = cast(GtkButton*)gtk_button_new_with_label("pause");
+		g_signal_connect(pause_button, "clicked", &pause_clicked_callback, cast(void*)this);
+		gtk_box_append(control_box, cast(GtkWidget*)pause_button);
+		stop_button = cast(GtkButton*)gtk_button_new_with_label("stop");
+		g_signal_connect(stop_button, "clicked", &stop_clicked_callback, cast(void*)this);
+		gtk_box_append(control_box, cast(GtkWidget*)stop_button);
+		gtk_box_append(box, cast(GtkWidget*)control_box);
+
+		gtk_box_append(box, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+
+		status_label = cast(GtkLabel*)gtk_label_new(" Stopped ");
+		// GtkWidget's own default halign is CENTER - harmless for the
+		// rows above (each already fills its own width with an entry/
+		// button), but visibly centers these two bare labels once the
+		// window is wider than their own text. GTK_ALIGN_START left-
+		// aligns the WIDGET within the box's width (gtk_label_set_xalign()
+		// would instead only affect how the text sits within the
+		// label's own natural size, which is a no-op here).
+		gtk_widget_set_halign(cast(GtkWidget*)status_label, GTK_ALIGN_START);
+		gtk_box_append(box, cast(GtkWidget*)status_label);
+
+		rate_label = cast(GtkLabel*)gtk_label_new(" Rate(evt/s) = 0");
+		gtk_widget_set_halign(cast(GtkWidget*)rate_label, GTK_ALIGN_START);
+		gtk_box_append(box, cast(GtkWidget*)rate_label);
+
+		gtk_window_set_child(window, cast(GtkWidget*)box);
+
+		refresh_from_status();
+
+		g_timeout_add(1000, &status_timeout_callback, cast(gpointer)this);
+		g_timeout_add(100,  &rate_timeout_callback,   cast(gpointer)this);
+
+		gtk_window_present(window);
+	}
+
+	extern(C) static void hide_callback(GtkWidget* widget, gpointer user_data)
+	{
+		elder_support.state.winopen = false;
+		ElderWindow.instance = null;
+	}
+
+	extern(C) static void realize_callback(GtkWidget* widget, gpointer user_data)
+	{
+		set_window_position(cast(GtkWindow*)widget, elder_support.state.winpos_x, elder_support.state.winpos_y);
+	}
+
+	extern(C) static gboolean key_pressed_callback(GtkEventControllerKey* controller,
+		guint keyval, guint keycode, GdkModifierType state, gpointer user_data)
+	{
+		auto self = cast(ElderWindow)user_data;
+		bool ctrl = (state & GDK_CONTROL_MASK) != 0;
+		if (!ctrl) return false;
+		if (keyval == 'w') { gtk_window_close(self.window); return true; }
+		if (keyval == 'q') { import ui; ui.quit(); return true; }
+		return false;
+	}
+
+	extern(C) static void config_file_choose_clicked_callback(GtkButton* button, gpointer user_data)
+	{
+		auto self = cast(ElderWindow)user_data;
+		GtkWidget* dialog = gtk_file_chooser_dialog_new("Choose elder config file", self.window,
+			GTK_FILE_CHOOSER_ACTION_OPEN, "Open", GTK_RESPONSE_ACCEPT, null);
+		gtk_window_present(cast(GtkWindow*)dialog);
+		g_signal_connect(dialog, "response", &config_file_response_callback, cast(void*)self);
+	}
+	extern(C) static void config_file_response_callback(GtkDialog* dialog, int response, gpointer user_data)
+	{
+		auto self = cast(ElderWindow)user_data;
+		if (response == GTK_RESPONSE_ACCEPT) {
+			auto chooser = cast(GtkFileChooser*)dialog;
+			GFile* file = gtk_file_chooser_get_file(chooser);
+			import std.conv : to;
+			string pathname = g_file_get_path(file).to!string;
+			gtk_editable_set_text(cast(GtkEditable*)self.config_file_entry, pathname.toStringz);
+			g_object_unref(file);
+			import ui;
+			ui.elder("config", pathname);
+		}
+		gtk_window_destroy(cast(GtkWindow*)dialog);
+	}
+
+	extern(C) static void mbs_source_choose_clicked_callback(GtkButton* button, gpointer user_data)
+	{
+		auto self = cast(ElderWindow)user_data;
+		GtkWidget* dialog = gtk_file_chooser_dialog_new("Choose MBS source files", self.window,
+			GTK_FILE_CHOOSER_ACTION_OPEN, "Open", GTK_RESPONSE_ACCEPT, null);
+		auto chooser = cast(GtkFileChooser*)dialog;
+		gtk_file_chooser_set_select_multiple(chooser, true);
+		auto filter = cast(GtkFileFilter*)gtk_file_filter_new();
+		gtk_file_filter_add_pattern(filter, "*.lmd");
+		gtk_file_filter_add_pattern(filter, "*.lmd.gz");
+		gtk_file_filter_set_name(filter, "*.lmd, *.lmd.gz");
+		gtk_file_chooser_add_filter(chooser, filter);
+		gtk_window_present(cast(GtkWindow*)dialog);
+		g_signal_connect(dialog, "response", &mbs_source_response_callback, cast(void*)self);
+	}
+	extern(C) static void mbs_source_response_callback(GtkDialog* dialog, int response, gpointer user_data)
+	{
+		auto self = cast(ElderWindow)user_data;
+		if (response == GTK_RESPONSE_ACCEPT) {
+			auto chooser = cast(GtkFileChooser*)dialog;
+			GListModel* files = gtk_file_chooser_get_files(chooser);
+			import std.conv : to;
+			import std.file : getcwd;
+			import std.string : startsWith;
+			import std.array : join;
+			string cwd = getcwd();
+			string[] filenames;
+			uint n = g_list_model_get_n_items(files);
+			foreach (i; 0 .. n) {
+				GFile* f = cast(GFile*) g_list_model_get_item(files, i);
+				string path = g_file_get_path(f).to!string;
+				if (path.startsWith(cwd ~ "/")) path = path[cwd.length + 1 .. $];
+				filenames ~= path;
+				g_object_unref(f);
+			}
+			g_object_unref(files);
+			elder_support.state.sourcename.length = 0;
+			import ui;
+			ui.elder("source", null, null, filenames);
+			gtk_editable_set_text(cast(GtkEditable*)self.mbs_source_entry, filenames.join(" ").toStringz);
+		}
+		gtk_window_destroy(cast(GtkWindow*)dialog);
+	}
+
+	extern(C) static void start_clicked_callback(GtkButton* button, gpointer user_data)
+	{
+		auto self = cast(ElderWindow)user_data;
+		import ui, std.string, std.path, std.conv;
+		try {
+			string config_filename = gtk_editable_get_text(cast(GtkEditable*)self.config_file_entry).to!string.strip();
+			string[] sources = gtk_editable_get_text(cast(GtkEditable*)self.mbs_source_entry).to!string.strip().split();
+			string source;
+			string[] more_sources;
+			if (sources.length > 0) {
+				source = sources[0];
+				more_sources = sources[1 .. $];
+			}
+			auto status = ui.elder("status");
+			if (status == "stopped") {
+				ui.elder("start", relativePath(config_filename), source, more_sources);
+			} else if (status == "running" || status == "paused" || status == "done") {
+				ui.elder("restart", relativePath(config_filename), source, more_sources);
+			}
+			self.refresh_from_status();
+		} catch (Exception e) {
+			import std.stdio; writeln("start button error: ", e.msg);
+		}
+	}
+
+	extern(C) static void pause_clicked_callback(GtkButton* button, gpointer user_data)
+	{
+		auto self = cast(ElderWindow)user_data;
+		import ui;
+		try {
+			auto status = ui.elder("status");
+			if (status == "paused")  ui.elder("continue");
+			if (status == "running") ui.elder("pause");
+		} catch (Exception e) {}
+		self.refresh_from_status();
+	}
+
+	extern(C) static void stop_clicked_callback(GtkButton* button, gpointer user_data)
+	{
+		auto self = cast(ElderWindow)user_data;
+		import ui;
+		try { ui.elder("stop"); } catch (Exception e) {}
+		self.refresh_from_status();
+	}
+
+	extern(C) static gboolean status_timeout_callback(gpointer user_data)
+	{
+		auto self = cast(ElderWindow)user_data;
+		try { self.refresh_from_status(); } catch (Exception e) {}
+		return true; // keep polling
+	}
+
+	extern(C) static gboolean rate_timeout_callback(gpointer user_data)
+	{
+		auto self = cast(ElderWindow)user_data;
+		import std.concurrency, std.datetime, std.conv;
+		if (elder_support.running && (self.rate_request_in_flight == 0)) {
+			elder_support.tid.send(MsgGetRate());
+			++self.rate_request_in_flight;
+		}
+		if (self.rate_request_in_flight > 0) {
+			double rate_result = 0.0;
+			if (receiveTimeout(0.msecs, (MsgRate msg) { rate_result = msg.rate; })) {
+				gtk_label_set_text(self.rate_label, (" Rate(evt/s) = " ~ rate_result.to!string).toStringz);
+				--self.rate_request_in_flight;
+			}
+		}
+		if (!elder_support.running)
+			gtk_label_set_text(self.rate_label, " Rate(evt/s) = 0");
+		return true; // keep polling
+	}
+
+	// elder_support's own "status" (stopped/running/done/paused) drives
+	// every label/button in this window - graphics_gtk.d's own
+	// check_and_update_status() has the full mapping this mirrors,
+	// line for line; this class's own doc comment explains why this
+	// is written once and shared, instead of kept duplicated per
+	// call site the way the original has it.
+	void refresh_from_status()
+	{
+		import ui, std.path, std.concurrency, std.datetime;
+
+		string status;
+		try { status = ui.elder("status"); } catch (Exception e) { return; }
+
+		if (status == "running") {
+			// don't call ui.elder("current") directly - it may block;
+			// ask the background thread non-blockingly instead, same
+			// as graphics_gtk.d's own check_and_update_status().
+			if (elder_support.running && (current_source_request_in_flight == 0)) {
+				elder_support.tid.send(MsgGetCurrentSource());
+				++current_source_request_in_flight;
+			}
+			if (current_source_request_in_flight > 0) {
+				if (receiveTimeout(0.msecs, (MsgCurrentSource msg) { active_source = msg.name.dup; }))
+					--current_source_request_in_flight;
+			}
+			gtk_label_set_text(status_label, active_source !is null ? (" Running      " ~ active_source).toStringz : " Running ");
+			gtk_button_set_label(pause_button, "pause");
+			gtk_button_set_label(start_button, "restart");
+			gtk_widget_set_sensitive(cast(GtkWidget*)stop_button, true);
+			gtk_widget_set_sensitive(cast(GtkWidget*)pause_button, true);
+			gtk_widget_set_sensitive(cast(GtkWidget*)mbs_source_entry, false);
+			gtk_widget_set_sensitive(cast(GtkWidget*)mbs_source_choose_button, false);
+			gtk_widget_set_sensitive(cast(GtkWidget*)config_file_choose_button, false);
+		}
+		if (status == "done") {
+			gtk_label_set_text(status_label, " Done ");
+			gtk_button_set_label(pause_button, "pause");
+			gtk_button_set_label(start_button, "restart");
+			gtk_widget_set_sensitive(cast(GtkWidget*)stop_button, true);
+			gtk_widget_set_sensitive(cast(GtkWidget*)pause_button, false);
+			gtk_widget_set_sensitive(cast(GtkWidget*)mbs_source_entry, false);
+			gtk_widget_set_sensitive(cast(GtkWidget*)mbs_source_choose_button, false);
+			gtk_widget_set_sensitive(cast(GtkWidget*)config_file_choose_button, false);
+		}
+		if (status == "paused") {
+			gtk_label_set_text(status_label, " Paused ");
+			gtk_button_set_label(pause_button, "continue");
+			gtk_widget_set_sensitive(cast(GtkWidget*)stop_button, true);
+			gtk_widget_set_sensitive(cast(GtkWidget*)pause_button, true);
+			gtk_widget_set_sensitive(cast(GtkWidget*)mbs_source_entry, false);
+			gtk_widget_set_sensitive(cast(GtkWidget*)mbs_source_choose_button, false);
+			gtk_widget_set_sensitive(cast(GtkWidget*)config_file_choose_button, false);
+		}
+		if (status == "stopped") {
+			if (current_source_request_in_flight > 0) {
+				receive((MsgCurrentSource msg) {});
+				current_source_request_in_flight = 0;
+			}
+			gtk_label_set_text(status_label, " Stopped ");
+			gtk_button_set_label(pause_button, "pause");
+			gtk_button_set_label(start_button, "start");
+			gtk_widget_set_sensitive(cast(GtkWidget*)stop_button, false);
+			gtk_widget_set_sensitive(cast(GtkWidget*)pause_button, false);
+			gtk_widget_set_sensitive(cast(GtkWidget*)mbs_source_entry, true);
+			gtk_widget_set_sensitive(cast(GtkWidget*)mbs_source_choose_button, true);
+			gtk_widget_set_sensitive(cast(GtkWidget*)config_file_choose_button, true);
+		}
+
+		import std.conv : to;
+		string configfile = absolutePath(ui.elder("config"));
+		if (gtk_editable_get_text(cast(GtkEditable*)config_file_entry).to!string != configfile)
+			gtk_editable_set_text(cast(GtkEditable*)config_file_entry, configfile.toStringz);
+		string sources = ui.elder("source");
+		if (sources !is null && gtk_editable_get_text(cast(GtkEditable*)mbs_source_entry).to!string != sources)
+			gtk_editable_set_text(cast(GtkEditable*)mbs_source_entry, sources.toStringz);
+	}
+
+	// Called from Gtk4NativeGui.shutdown() - saves this window's own
+	// position, same as graphics_gtk.d's own addOnShutdown block does
+	// for ElderWindow (via GdkWindow.getFrameExtents() there; GTK4 has
+	// no public API for reading a window's own position at all, same
+	// reasoning as MainWindow.save_window()'s own doc comment, so this
+	// reuses the SAME get_window_position_and_size() X11 workaround).
+	void save_geometry()
+	{
+		int x, y, w, h;
+		if (get_window_position_and_size(window, &x, &y, &w, &h)) {
+			elder_support.state.winpos_x = x;
+			elder_support.state.winpos_y = y;
+		}
+	}
+}
+
+} // version(elder)
