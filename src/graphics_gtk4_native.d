@@ -1177,6 +1177,7 @@ struct MyItemView {
 				}
 			}
 
+			rebuild_popup_menu(main_window);
 			gtk_widget_set_visible(cast(GtkWidget*)main_window.item_view.popup, true);
 			auto rect = GdkRectangle(cast(int)x, cast(int)y, 4,4);
 			gtk_popover_set_pointing_to(cast(GtkPopover*)main_window.item_view.popup, &rect);
@@ -1337,6 +1338,86 @@ struct MyItemView {
 			writeln(command);
 			thisTid.send(cmdline.Command(command, thisTid));
 		}
+	}
+
+	// Rebuilds the right-click popup menu from the current selection,
+	// ported from graphics_gtk.d's own rebuild_popup_menu(): fitting only
+	// makes sense if at least one selected item is a FitDataSource (the
+	// same check create_fitter() itself does per item before acting), and
+	// 2D projection only for a single selected row that is a
+	// Hist2ProjectionSource with projection_data_ready() (multi-selecting
+	// projection targets would otherwise create a batch of x- and
+	// y-projections rather than the one entry that was actually clicked).
+	// The always-applicable entries (show/hide/reset/expand/remove/copy)
+	// stay unconditional, same as graphics_gtk.d, since they already
+	// degrade gracefully for any selection or item type. Called right
+	// before each popup, after the selection has been fixed up to match
+	// the row that was right-clicked - see col_view_right_click_callback
+	// above.
+	static void rebuild_popup_menu(MainWindow main_window)
+	{
+		import fairy, functions, histogram;
+		import std.conv;
+		bool any_fit_source = false;
+		bool any_projection_source = false;
+		int n_selected = 0;
+		for (int i = 0; i < g_list_model_get_n_items(cast(GListModel*)main_window.item_view.treelistmodel); ++i) {
+			if (!gtk_selection_model_is_selected(cast(GtkSelectionModel*)main_window.item_view.selection_model, i)) continue;
+			++n_selected;
+			GtkTreeListRow* row = gtk_tree_list_model_get_row(main_window.item_view.treelistmodel, i);
+			auto str_obj  = cast(GtkStringObject*)gtk_tree_list_row_get_item(row);
+			const char* str = gtk_string_object_get_string(str_obj);
+			auto fullname = str.to!string;
+			fullname = fullname[6..$]; // strip the "fairy/" root prefix
+			auto item_ptr = fullname in session.items;
+			if (item_ptr is null) continue;
+			if (cast(FitDataSource)item_ptr.item !is null) any_fit_source = true;
+			auto proj = cast(Hist2ProjectionSource)item_ptr.item;
+			if (proj !is null && proj.projection_data_ready()) any_projection_source = true;
+		}
+		bool single_selected = (n_selected == 1);
+
+		GMenu* menu = cast(GMenu*)g_menu_new();
+		g_menu_append(menu, "show selected",     "win.show_all_selected");
+		g_menu_append(menu, "hide selected",     "win.hide_all_selected");
+		g_menu_append(menu, "reset selected",    "win.reset_all_selected");
+		g_menu_append(menu, "expand all",        "win.expand_all_recursive");
+		g_menu_append(menu, "remove selected",   "win.remove_all_selected");
+		g_menu_append(menu, "copy to clipboard", "win.itemname_to_clipboard");
+
+		if (single_selected && any_projection_source) {
+			GMenu* projection_submenu = cast(GMenu*)g_menu_new();
+			g_menu_append(projection_submenu, "project y",                   "win.hist2d_projection_y");
+			g_menu_append(projection_submenu, "project x",                   "win.hist2d_projection_x");
+			g_menu_append(projection_submenu, "project y w/ 1 background",   "win.project_bg::y_1");
+			g_menu_append(projection_submenu, "project y w/ 2 backgrounds",  "win.project_bg::y_2");
+			g_menu_append(projection_submenu, "project x w/ 1 background",   "win.project_bg::x_1");
+			g_menu_append(projection_submenu, "project x w/ 2 backgrounds",  "win.project_bg::x_2");
+			g_menu_append_submenu(menu, "projection", cast(GMenuModel*)projection_submenu);
+		}
+
+		if (any_fit_source) {
+			GMenu* chi2_submenu = cast(GMenu*)g_menu_new();
+			g_menu_append(chi2_submenu, "cauchy linear-bg",                       "win.fit::chi2_cauchy");
+			g_menu_append(chi2_submenu, "gauss linear-bg",                        "win.fit::chi2_gauss");
+			g_menu_append(chi2_submenu, "two gaussians linear-bg",                "win.fit::chi2_two_gaussians");
+			g_menu_append(chi2_submenu, "gauss quadratic-bg",                     "win.fit::chi2_gauss_parabolic");
+			g_menu_append(chi2_submenu, "gaussian-folded exponential linear-bg",  "win.fit::chi2_gex");
+			g_menu_append(chi2_submenu, "gauss with exponential tail linear-bg",  "win.fit::chi2_gauss_tail");
+			g_menu_append_submenu(menu, "chi^2 fit", cast(GMenuModel*)chi2_submenu);
+
+			GMenu* logl_submenu = cast(GMenu*)g_menu_new();
+			g_menu_append(logl_submenu, "cauchy linear-bg",                       "win.fit::logl_cauchy");
+			g_menu_append(logl_submenu, "gauss linear-bg",                        "win.fit::logl_gauss");
+			g_menu_append(logl_submenu, "two gaussians linear-bg",                "win.fit::logl_two_gaussians");
+			g_menu_append(logl_submenu, "gauss quadratic-bg",                     "win.fit::logl_gauss_parabolic");
+			g_menu_append(logl_submenu, "gaussian-folded exponential linear-bg",  "win.fit::logl_gex");
+			g_menu_append(logl_submenu, "gauss with exponential tail linear-bg",  "win.fit::logl_gauss_tail");
+			g_menu_append_submenu(menu, "log-L fit", cast(GMenuModel*)logl_submenu);
+		}
+
+		main_window.item_view.menu = menu;
+		gtk_popover_menu_set_menu_model(main_window.item_view.popup, cast(GMenuModel*)menu);
 	}
 
 	// Background-subtracted 2D->1D projection, ported from graphics_gtk.d's
