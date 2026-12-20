@@ -742,6 +742,7 @@ struct MyItemView {
 	GSimpleAction* hist2d_projection_x;
 	GSimpleAction* hist2d_projection_y;
 	GSimpleAction* fit_action; // one parameterized action for every chi2/log-L fitter entry, see create_fitter() below
+	GSimpleAction* project_bg_action; // one parameterized action for the 4 background-subtracted projection entries, see hist2d_projection_bg() below
 
 	GMenu*           menu;        // the menu structure
 	GtkPopoverMenu*  popup;       // the widget
@@ -790,16 +791,22 @@ struct MyItemView {
 		gtk_column_view_append_column(col_view, col1);
 
 		// GTK4's default theme gives every GtkListView/GtkColumnView row
-		// a much taller min-height/padding than GTK3's GtkTreeView ever
-		// had - scoped to just this column view (the "fairy-item-view"
-		// css class) rather than overriding every list/column view in
-		// the app, since other GTK4 widgets should keep the theme's
-		// normal row sizing.
+		// a much taller min-height/vertical padding than GTK3's
+		// GtkTreeView ever had - scoped to just this column view (the
+		// "fairy-item-view" css class) rather than overriding every
+		// list/column view in the app, since other GTK4 widgets should
+		// keep the theme's normal row sizing. Only top/bottom padding is
+		// touched here - overriding the shorthand "padding" also pulled
+		// in left/right, which doesn't affect the vertical gap this is
+		// about but did desync the column view's own cached minimum
+		// width from its actual content width ("Trying to measure
+		// GtkColumnListView ... but it needs at least N" warnings, off
+		// by exactly twice the horizontal padding this added).
 		gtk_widget_add_css_class(cast(GtkWidget*)col_view, "fairy-item-view");
 		{
 			GtkCssProvider* provider = gtk_css_provider_new();
 			gtk_css_provider_load_from_data(provider,
-				"columnview.fairy-item-view > listview > row { min-height: 0px; padding: 1px 4px; }", -1);
+				"columnview.fairy-item-view > listview > row { min-height: 0px; padding-top: 1px; padding-bottom: 1px; }", -1);
 			gtk_style_context_add_provider_for_display(gdk_display_get_default(),
 				cast(GtkStyleProvider*)provider, GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
 			g_object_unref(provider);
@@ -1037,6 +1044,26 @@ struct MyItemView {
 		g_signal_connect(hist2d_projection_x, "activate", &hist2d_projection_x_activate_callback, cast(void*)main_window);
 		g_action_map_add_action(cast(GActionMap*)main_window.window, cast(GAction*)hist2d_projection_x);
 
+		// Background-subtracted 2D->1D projection, same as graphics_gtk.d's
+		// own hist2d_projection_bg_xy(xy, n_backgrounds) - one parameterized
+		// action for the 4 combinations (x/y times 1/2 backgrounds) instead
+		// of 4 separate actions, the target string encoding both as
+		// "<axis>_<n_backgrounds>" (e.g. "x_1", "y_2"). See
+		// hist2d_projection_bg() below for the actual projection logic.
+		project_bg_action = cast(GSimpleAction*)g_simple_action_new("project_bg", g_variant_type_new("s"));
+		extern(C) static void project_bg_action_activate_callback(GSimpleAction* self, GVariant* parameter, gpointer user_data) {
+			MainWindow main_window = cast(MainWindow)user_data;
+			size_t len;
+			const(char)* cstr = g_variant_get_string(parameter, &len);
+			import std.conv;
+			string target = cast(string)(cstr[0..len].idup);
+			char xy = target[0];
+			int n_backgrounds = target[2..$].to!int;
+			hist2d_projection_bg(main_window, xy, n_backgrounds);
+		}
+		g_signal_connect(project_bg_action, "activate", &project_bg_action_activate_callback, cast(void*)main_window);
+		g_action_map_add_action(cast(GActionMap*)main_window.window, cast(GAction*)project_bg_action);
+
 
 		//collapse_all_recursive = cast(GSimpleAction*)g_simple_action_new("collapse_all_recursive", null);
 		//g_signal_connect(collapse_all_recursive, "activate", &collapse_all_recursive_activate_callback, cast(void*)main_window);
@@ -1080,10 +1107,17 @@ struct MyItemView {
 		g_menu_append(menu, "expand all",        "win.expand_all_recursive");
 		g_menu_append(menu, "remove selected",   "win.remove_all_selected");
 		g_menu_append(menu, "copy to clipboard", "win.itemname_to_clipboard");
-		g_menu_append(menu, "hist2d project y",  "win.hist2d_projection_y");
-		g_menu_append(menu, "hist2d project x",  "win.hist2d_projection_x");
 
 		{
+			GMenu* projection_submenu = cast(GMenu*)g_menu_new();
+			g_menu_append(projection_submenu, "project y",                   "win.hist2d_projection_y");
+			g_menu_append(projection_submenu, "project x",                   "win.hist2d_projection_x");
+			g_menu_append(projection_submenu, "project y w/ 1 background",   "win.project_bg::y_1");
+			g_menu_append(projection_submenu, "project y w/ 2 backgrounds",  "win.project_bg::y_2");
+			g_menu_append(projection_submenu, "project x w/ 1 background",   "win.project_bg::x_1");
+			g_menu_append(projection_submenu, "project x w/ 2 backgrounds",  "win.project_bg::x_2");
+			g_menu_append_submenu(menu, "projection", cast(GMenuModel*)projection_submenu);
+
 			GMenu* chi2_submenu = cast(GMenu*)g_menu_new();
 			g_menu_append(chi2_submenu, "cauchy linear-bg",                       "win.fit::chi2_cauchy");
 			g_menu_append(chi2_submenu, "gauss linear-bg",                        "win.fit::chi2_gauss");
@@ -1272,6 +1306,81 @@ struct MyItemView {
 				"show      "~funcname~" "~main_window.name;
 			writeln(command);
 			thisTid.send(cmdline.Command(command, thisTid));
+		}
+	}
+
+	// Background-subtracted 2D->1D projection, ported from graphics_gtk.d's
+	// own hist2d_projection_bg_xy(xy, n_backgrounds). Like the plain
+	// hist2d_projection_xy_activate_callback() above, but also creates
+	// n_backgrounds (1 or 2) same-width 1D gates adjacent to the peak gate
+	// along the same axis - one on the "far" side for n_backgrounds==1, one
+	// on each side for n_backgrounds==2 - and creates a Hist2ProjectionBg
+	// instead of a plain Hist2Projection. Gates placed this way may end up
+	// partially or fully outside the histogram's range (e.g. if the peak
+	// sits near an edge); Hist2ProjectionBg already handles that gracefully,
+	// so no extra care is needed here.
+	static void hist2d_projection_bg(MainWindow main_window, char xy, int n_backgrounds)
+	{
+		import fairy, ui, cmdline, histogram, gate;
+		import std.conv, std.algorithm, std.array, std.math;
+		for (int i = 0; i < g_list_model_get_n_items(cast(GListModel*)main_window.item_view.treelistmodel); ++i) {
+			GtkTreeListRow* row = gtk_tree_list_model_get_row(main_window.item_view.treelistmodel, i);
+			if (!gtk_selection_model_is_selected(cast(GtkSelectionModel*)main_window.item_view.selection_model, i)) continue;
+			auto str_obj  = cast(GtkStringObject*)gtk_tree_list_row_get_item(row);
+			const char* str = gtk_string_object_get_string(str_obj);
+			auto fullname = str.to!string;
+			fullname = fullname[6..$]; // strip the "fairy/" root prefix
+			if (!session.items.byKey.canFind(fullname)) continue;
+			auto source = cast(Hist2ProjectionSource)session.items[fullname].item;
+			if (source is null || !source.projection_data_ready()) continue;
+
+			auto peak_gatename = fullname ~ "_"~xy~"_peak_gate";
+			auto projname      = fullname ~ "_"~xy~"_projection_bg";
+			int dim = (xy=='x')?1:0;
+			auto left  = main_window.canvas.transform[dim].min;
+			auto right = main_window.canvas.transform[dim].max;
+			auto w = right-left;
+			left += 3*w/8;
+			right -= 3*w/8;
+			if (main_window.canvas.transform[dim].logscale) { left = exp(left); right = exp(right); }
+			double width = right-left;
+			// a visible gap between the peak and each background region, so their default
+			// placement doesn't look like one contiguous region - a quarter of the peak's
+			// own width reads clearly without pushing the backgrounds too far out.
+			double gap = width/4;
+			char gate_direction = (xy=='x')?'y':'x';
+
+			string windowname;
+			foreach(n; 0..100) {
+				windowname = "projection"~n.to!string;
+				if ((windowname in Gtk4NativeGui.main_windows) is null) break;
+			}
+
+			string[] bg_gatenames;
+			string command = "gate1d "~peak_gatename~" "~left.to!string~" "~right.to!string~" "~gate_direction~" false\n";
+			if (n_backgrounds == 1) {
+				auto bgname = fullname ~ "_"~xy~"_bg_gate";
+				command ~= "gate1d "~bgname~" "~(right+gap).to!string~" "~(right+gap+width).to!string~" "~gate_direction~" true\n";
+				bg_gatenames = [bgname];
+			} else {
+				auto bgname1 = fullname ~ "_"~xy~"_bg_gate1";
+				auto bgname2 = fullname ~ "_"~xy~"_bg_gate2";
+				command ~= "gate1d "~bgname1~" "~(left-gap-width).to!string~" "~(left-gap).to!string~" "~gate_direction~" true\n";
+				command ~= "gate1d "~bgname2~" "~(right+gap).to!string~" "~(right+gap+width).to!string~" "~gate_direction~" true\n";
+				bg_gatenames = [bgname1, bgname2];
+			}
+			string bg_array = "[\""~std.array.join(bg_gatenames, "\",\"")~"\"]";
+			string command2 =
+				"hist2projector_bg "~projname~" "~fullname~" "~peak_gatename~" "~bg_array~"\n"~
+				"win       "~windowname~"\n"~
+				"show      "~projname~" "~windowname~"\n"~
+				"winpoll   "~windowname~"\n"~
+				"autoscale "~windowname~" y"~"\n"~
+				"winfit    "~windowname~"\n"~
+				"colorbar  "~windowname~"\n"~
+				"show      "~peak_gatename~" "~main_window.name;
+			foreach(bgname; bg_gatenames) command2 ~= "\nshow      "~bgname~" "~main_window.name;
+			thisTid.send(cmdline.Command(command~command2, thisTid));
 		}
 	}
 

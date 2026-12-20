@@ -1361,17 +1361,26 @@ class Hist2Projection : Visual, Hist1Export, FitDataSource, Item, HasProperties 
 		//target.reset();
 	}
 	override ulong getVersion() {
+		// the source histogram or gate may have been removed (e.g. "rm") while this
+		// projection still references it by name - same defensive in-check Hist2ProjectionBg's
+		// own getVersion() already uses, instead of indexing session.items[] unchecked and
+		// crashing with a RangeError on every redraw tick until this item is cleaned up too.
+		import fairy, std.stdio;
+		auto hist2_ptr = data.hist2name in session.items;
+		auto gate_ptr  = data.gate1name in session.items;
+		if (hist2_ptr is null || gate_ptr is null) {
+			writeln("Hist2Projection: source or gate is missing");
+			return item_version;
+		}
 		if (source is null || region is null) {
-			import std.stdio;
 			writeln("Hist2Projection: source or region is null");
 			return 0;
 		}
 
 		// test if the item disappeared and a new item appeared under the same name
-		import fairy;
-		auto test_source_item = cast(Visual)session.items[data.hist2name].item;
-		auto test_source      = cast(Hist2ProjectionSource)session.items[data.hist2name].item;
-		auto test_region      = cast(Gate1D)session.items[data.gate1name].item;
+		auto test_source_item = cast(Visual)hist2_ptr.item;
+		auto test_source      = cast(Hist2ProjectionSource)hist2_ptr.item;
+		auto test_region      = cast(Gate1D)gate_ptr.item;
 		if (test_source_item !is null && test_source !is null && test_source_item !is source_item) { // reset the source
 			source_item = test_source_item;
 			source      = test_source;
