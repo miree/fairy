@@ -886,13 +886,30 @@ struct MyItemView {
 			add_helper(fullname.split('/'));
 		}
 
-		// return true if the last child was removed
+		// Returns true if this node is now childless, so the caller can decide whether
+		// to prune it. A row can be BOTH an item and a folder (e.g. a Hist2 that also
+		// has gate/projection items nested under it), so pruning a now-childless node
+		// must not discard it if it's still a real, independent session item -
+		// *unless* this node is itself the exact item being removed (parts.length==1
+		// at the point its parent is considering it), in which case it must always be
+		// pruned once childless: fairy.d's own remove_item() calls into the GUI
+		// *before* actually removing the name from session.items, so checking
+		// session.items for the exact target here would always see it as "still
+		// present" and wrongly keep it.
 		bool remove_helper(string[] parts) {
-			if (parts.length == 0) return true;
+			if (parts.length == 0) return children.length == 0;
 			auto child = parts[0] in children;
-			if (child !is null && child.remove_helper(parts[1..$])) children.remove(parts[0]);
-			if (children.length == 0) return true;
-			return false;
+			if (child is null) return false;
+			if (child.remove_helper(parts[1..$])) {
+				bool child_is_exact_target = (parts.length == 1);
+				bool keep_child_anyway = false;
+				if (!child_is_exact_target) {
+					import fairy, std.algorithm;
+					keep_child_anyway = fairy.session.items.byKey.canFind(child.fullname[6..$]);
+				}
+				if (!keep_child_anyway) children.remove(parts[0]);
+			}
+			return children.length == 0;
 		}
 		void remove(string fullname) {
 			import std.algorithm, std.range;
