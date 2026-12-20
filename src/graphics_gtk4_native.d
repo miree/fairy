@@ -1184,17 +1184,31 @@ struct MyItemView {
 		// "fairy-item-view" css class) rather than overriding every
 		// list/column view in the app, since other GTK4 widgets should
 		// keep the theme's normal row sizing. Only top/bottom padding is
-		// touched here - overriding the shorthand "padding" also pulled
-		// in left/right, which doesn't affect the vertical gap this is
-		// about but did desync the column view's own cached minimum
-		// width from its actual content width ("Trying to measure
-		// GtkColumnListView ... but it needs at least N" warnings, off
-		// by exactly twice the horizontal padding this added).
+		// touched (never the shorthand "padding") - a left/right component
+		// would desync the column view's own cached minimum width from its
+		// actual content width ("Trying to measure GtkColumnListView ...
+		// but it needs at least N" warnings, off by exactly twice whatever
+		// horizontal padding got added).
+		//
+		// The row's own padding was only ever part of the gap: GTK4's
+		// default theme also pads/sizes the checkbutton (and its check
+		// indicator) and the label more generously than GTK3's CellRenderer
+		// layout ever did, and that extra height isn't touched by the row's
+		// own min-height/padding at all - each of those gets the same
+		// treatment here, to actually get back to something GTK3-sized
+		// rather than just shrinking the row around unchanged, still-tall
+		// content.
 		gtk_widget_add_css_class(cast(GtkWidget*)col_view, "fairy-item-view");
 		{
 			GtkCssProvider* provider = gtk_css_provider_new();
 			gtk_css_provider_load_from_data(provider,
-				"columnview.fairy-item-view > listview > row { min-height: 0px; padding-top: 1px; padding-bottom: 1px; }", -1);
+				"columnview.fairy-item-view > listview > row { min-height: 0px; padding-top: 1px; padding-bottom: 1px; }"
+				~ "columnview.fairy-item-view cell { padding-top: 0px; padding-bottom: 0px; min-height: 0px; }"
+				~ "columnview.fairy-item-view treeexpander { padding-top: 0px; padding-bottom: 0px; min-height: 0px; }"
+				~ "columnview.fairy-item-view label { padding-top: 0px; padding-bottom: 0px; margin-top: 0px; margin-bottom: 0px; }"
+				~ "columnview.fairy-item-view checkbutton { padding-top: 0px; padding-bottom: 0px; margin-top: 0px; margin-bottom: 0px; min-height: 0px; }"
+				~ "columnview.fairy-item-view checkbutton check { padding: 2px; margin: 0px; min-height: 0px; min-width: 0px; }",
+				-1);
 			gtk_style_context_add_provider_for_display(gdk_display_get_default(),
 				cast(GtkStyleProvider*)provider, GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
 			g_object_unref(provider);
