@@ -65,9 +65,17 @@ class Gtk4NativeGui : Gui, ElderWindowOwner {
 			stdout.write("fairy> ");
 			stdout.flush();
 		}
+		static refresh_count = 0;
+		++refresh_count;
 		foreach(name, window; self.main_windows) {
 			import ui;
-			if (window.canvas.autorefresh) winrefresh(window.name);
+			if ((!window.canvas.fastrefresh && window.canvas.autorefresh && !(refresh_count%50)) ||
+				(window.canvas.fastrefresh && window.canvas.autorefresh && !(refresh_count%10)) ||
+				(window.canvas.fastrefresh && !window.canvas.autorefresh) ) {
+				if (window.plot_widget.cairo_backend.painter.content_changed()) {
+					winrefresh(window.name);
+				}
+			}
 		}
 		return true; // continue
 
