@@ -1147,6 +1147,36 @@ struct MyItemView {
 		extern(C) static void col_view_right_click_callback(GtkGestureClick* self, int nPress,
 		                                                    gdouble x, gdouble y, gpointer user_data) {
 			MainWindow main_window = cast(MainWindow)user_data;
+
+			// Select the row under the cursor before opening the popup, so the
+			// popup menu (fitting, show/hide/remove, projection, ...) acts on
+			// the item actually right-clicked instead of on a possibly
+			// unrelated, previously-selected item - same fix
+			// graphics_gtk.d's own ItemView right-click handler already has.
+			// Leave the selection untouched if the clicked row is already
+			// part of a (possibly multi-row) selection, so right-clicking
+			// inside an existing multi-selection still allows batch actions
+			// on all of it. gtk_widget_pick() finds whatever descendant
+			// widget (checkbutton/label/box) sits at (x,y); walk up to the
+			// GtkTreeExpander wrapping it (the widget bound in
+			// signal_list_item_factory_setup()/_bind() above) to get back
+			// to its GtkTreeListRow, whose position is exactly the index
+			// selection_model (wrapping the same GtkTreeListModel) expects.
+			GtkWidget* picked = gtk_widget_pick(cast(GtkWidget*)main_window.item_view.col_view, x, y, GTK_PICK_DEFAULT);
+			GtkWidget* w = picked;
+			while (w !is null && !GTK_IS_TREE_EXPANDER(w)) w = gtk_widget_get_parent(w);
+			if (w !is null) {
+				auto row = gtk_tree_expander_get_list_row(cast(GtkTreeExpander*)w);
+				if (row !is null) {
+					auto position = gtk_tree_list_row_get_position(row);
+					auto selection_model = cast(GtkSelectionModel*)main_window.item_view.selection_model;
+					if (!gtk_selection_model_is_selected(selection_model, position)) {
+						gtk_selection_model_unselect_all(selection_model);
+						gtk_selection_model_select_item(selection_model, position, true);
+					}
+				}
+			}
+
 			gtk_widget_set_visible(cast(GtkWidget*)main_window.item_view.popup, true);
 			auto rect = GdkRectangle(cast(int)x, cast(int)y, 4,4);
 			gtk_popover_set_pointing_to(cast(GtkPopover*)main_window.item_view.popup, &rect);
