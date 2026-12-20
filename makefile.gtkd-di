@@ -17,11 +17,45 @@
 # so there's no template-instantiation cost hiding behind the stripped
 # bodies that stubbing would break.
 #
-# Measured effect (no optimization, same machine): full gtkd .d source
-# takes 7.25s to build fairy vs 3.53s with .di stubs -- more than 2x
-# faster -- and the resulting binary shrinks from ~12.8MB to ~3.7MB (the
-# redundant codegen the real .d source was causing). Verified the
-# .di-built binary runs identically to the baseline.
+# ...was safe, that is, until the system's gtkd-3 package was updated
+# (2026-12-20) to a release whose core widget classes (gtk.Widget,
+# gtk.ApplicationWindow, gtk.TreeView, gtk.Box, ...) now implement their
+# own GObject interfaces (ImplementorIF, BuildableIF, ActionMapIF,
+# ActionGroupIF, ScrollableIF, OrientableIF) via `mixin template`,
+# contradicting that assumption outright. DC=dmd broke as a direct
+# result: dmd's own `-H` (.di-generation) pass, run separately from the
+# real `-shared` compile that builds GTKD_DMD_LIB_DIR's own
+# libgtkd-3.so below, apparently does NOT reproduce the exact same
+# auto-generated member names (`__mixin_L63_C2....`-style, keyed by
+# the mixin's own declaration site) a real compile of the identical
+# source gives - fairy.o, compiled against the STUB's own (differently-
+# named) declarations, then fails to link against the REAL library's
+# own (correctly-named) symbols: dozens of "undefined reference to
+# `gtk.Widget.Widget.__mixin_L63_C2....`"-style errors, every one of
+# them inside one of those six mixin'd interfaces. DC=ldc never hits
+# this: it links against the SYSTEM's own prebuilt libgtkd-3.so (built
+# by the distro's own LDC-based PKGBUILD from the same, unstripped,
+# real .d source throughout, no separate .di-stub-vs-real-compile step
+# to disagree with itself) - confirmed directly, `make RELEASE=1
+# install-all` (DC=ldc) still builds fairy fine on this same system.
+#
+# Fix (GTKD_IMPORT_DIR/GTKD_IMPORT_PREREQ below): DC=dmd no longer
+# builds or imports $(GTKD_DI_DIR) at all - fairy's own dmd compile
+# goes straight against GTKD_SRC_DIR's real .d source instead (the
+# ONLY thing that's actually guaranteed to agree with itself: the
+# SAME compiler, SAME source, compiled for real both times - once for
+# fairy itself, once already for GTKD_DMD_LIB_DIR's own libgtkd-3.so),
+# same as before this optimization ever existed. Confirmed directly:
+# building fairy this way links clean, with the identical
+# GTKD_DMD_LIB_DIR/libgtkd-3.so this file already produces. DC=ldc/
+# ldc2 keep the .di-stub optimization below exactly as before - still
+# measurably faster, and not actually broken by any of this.
+#
+# Measured effect (no optimization, same machine, DC=ldc): full gtkd
+# .d source takes 7.25s to build fairy vs 3.53s with .di stubs -- more
+# than 2x faster -- and the resulting binary shrinks from ~12.8MB to
+# ~3.7MB (the redundant codegen the real .d source was causing).
+# Verified the .di-built binary runs identically to the baseline.
 #
 # This is really an upstream gtkd packaging gap (gtkd doesn't ship .di
 # files the way some other D libraries do). Fixing it in this machine's
@@ -132,16 +166,28 @@ DC=ldc  # LDC on Arch Linux
 # (gtk+-3.0, pango, cairo, ...) -- this keeps the path portable instead of
 # hardcoding e.g. /usr/include/d/gtkd-3.
 #
-# GTKD_DI_STAMP is keyed by $(DC): for DC=dmd the stubs only cover the
-# core subpackages (see GTKD_OPTIONAL_DIRS below), to stay consistent with
-# GTKD_DMD_LIB_DIR; for ldc/ldc2 they cover the full tree, since ldc links
-# against the prebuilt system .so regardless. Keying the stamp by $(DC)
-# means switching compilers regenerates the stubs (a couple of seconds)
-# instead of silently reusing a stale, wrongly-scoped set.
+# GTKD_DI_STAMP (and the whole .di-stub optimization) is DC=ldc/ldc2
+# only now (the big comment up top: DC=dmd's own .di-generation pass
+# stopped agreeing with a real compile of the same source, once gtkd
+# started using mixin templates for its core interface implementations)
+# - GTKD_IMPORT_DIR/GTKD_IMPORT_PREREQ below pick which of this and
+# GTKD_SRC_DIR fairy's own build actually uses, per $(DC). Still keyed
+# by $(DC) regardless (ldc vs ldc2 could each want their own, and a
+# stray leftover dmd-keyed stamp from before this fix is simply never
+# looked at again): switching compilers regenerates the stubs (a
+# couple of seconds) instead of silently reusing a stale one.
 ###############################################################################
 GTKD_SRC_DIR  = $(shell pkg-config --cflags gtkd-3 | awk '{print $$1}' | sed 's/^-I//')
 GTKD_DI_DIR   = .gtkd-di
 GTKD_DI_STAMP = $(GTKD_DI_DIR)/.stamp-$(DC)
+
+ifeq ($(DC),dmd)
+GTKD_IMPORT_DIR     = $(GTKD_SRC_DIR)
+GTKD_IMPORT_PREREQ  =
+else
+GTKD_IMPORT_DIR     = $(GTKD_DI_DIR)
+GTKD_IMPORT_PREREQ  = $(GTKD_DI_STAMP)
+endif
 
 # for some reason the --cflags of gtkd-3 pkg-config return -pthread. filter it out!
 CFLAGS = `pkg-config --cflags gtkd-3 | sed -e 's/-pthread/ /'`
@@ -174,8 +220,11 @@ endif
 GTKD_DMD_LIB_DIR = .gtkd-dmd-lib
 EXTRA_PREREQ =
 
-# gtkd's optional subpackages (see big comment up top) -- excluded from
-# both GTKD_DI_STAMP (dmd case) and GTKD_DMD_LIB_DIR.
+# gtkd's optional subpackages (see big comment up top) -- excluded
+# from GTKD_DMD_LIB_DIR's own from-scratch compile below (the only
+# place this is still used - GTKD_DI_STAMP is DC=ldc/ldc2 only now,
+# GTKD_IMPORT_DIR/GTKD_IMPORT_PREREQ's own doc comment has the "why",
+# and ldc's own .di stubs always cover the full tree regardless).
 GTKD_OPTIONAL_DIRS     = glgdk glgtk gtkglc gsv gsvc gst gstinterfaces gstreamer gstreamerc vte vtec peas peasc
 GTKD_CORE_FIND_EXCLUDE = $(foreach d,$(GTKD_OPTIONAL_DIRS),-not -path "./$(d)/*")
 
@@ -210,8 +259,8 @@ endif
 # (Must stay the first target in this file so `make -f makefile.gtkd-di`
 # with no explicit target still builds fairy, not $(GTKD_DI_STAMP).)
 ###############################################################################
-fairy: src/*.d src/mbsapi/*.c $(GTKD_DI_STAMP) $(EXTRA_PREREQ)
-	$(DC) -Isrc $(ELDER_IMPORT_FLAGS) -I$(GTKD_DI_DIR) -i src/app.d src/mbsapi/*.c $(ELDER_SOURCES) -of=fairy $(DCFLAGS) $(LD_FLAGS) $(CFLAGS)
+fairy: src/*.d src/mbsapi/*.c $(GTKD_IMPORT_PREREQ) $(EXTRA_PREREQ)
+	$(DC) -Isrc $(ELDER_IMPORT_FLAGS) -I$(GTKD_IMPORT_DIR) -i src/app.d src/mbsapi/*.c $(ELDER_SOURCES) -of=fairy $(DCFLAGS) $(LD_FLAGS) $(CFLAGS)
 
 # PROJECT=elder's own build steps - ../makefile's own identically-named
 # rules have the full "why" for each.
@@ -221,6 +270,11 @@ elder_processor.o: $(ELDER_DIR)/cpp/processor.cpp $(ELDER_DIR)/cpp/processor.hpp
 elder-plugins:
 	$(MAKE) -C $(ELDER_DIR) plugins/example/libelderexample.so plugins/mbs/libeldermbs.so plugins/example_d/libelderexample_d.so plugins/std/libelderstd.so
 
+# DC=ldc/ldc2 only now (GTKD_IMPORT_DIR/GTKD_IMPORT_PREREQ's own doc
+# comment above has the full "why" - DC=dmd no longer requests this
+# stamp at all, so there's no longer a dmd-specific, core-subpackages-
+# only branch here either).
+#
 # Regenerate with `make -f makefile.gtkd-di clean` (or just `rm -rf
 # .gtkd-di`) after upgrading the gtkd package.
 #
@@ -233,11 +287,7 @@ elder-plugins:
 $(GTKD_DI_STAMP):
 	rm -rf $(GTKD_DI_DIR)
 	mkdir -p $(GTKD_DI_DIR)
-ifeq ($(DC),dmd)
-	cd $(GTKD_SRC_DIR) && $(DC) -c -o- -op -Hd=$(CURDIR)/$(GTKD_DI_DIR) -H `find . -name "*.d" $(GTKD_CORE_FIND_EXCLUDE)`
-else
 	cd $(GTKD_SRC_DIR) && $(DC) -c -o- -op -Hd=$(CURDIR)/$(GTKD_DI_DIR) -H `find . -name "*.d"`
-endif
 	touch $(GTKD_DI_STAMP)
 
 # dmd-only: gtkd compiled into a shared library fairy links and rpaths
