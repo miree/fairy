@@ -93,7 +93,7 @@
 # comment for the full "why"; this mirrors it exactly, just for the
 # native-GTK4 backend instead of the GtkD one).
 ###############################################################################
-PROJECT ?= elderpt
+PROJECT ?= elder
 ELDER_DIR = ..
 
 ###############################################################################

@@ -1450,6 +1450,7 @@ struct MyItemView {
 		gtk_check_button_set_active(shown_check, main_window.canvas.filter_shown);
 		case_sensitive_check = cast(GtkCheckButton*)gtk_check_button_new_with_label("case sensitive");
 		gtk_check_button_set_active(case_sensitive_check, main_window.canvas.filter_case_sensitive);
+		gtk_widget_set_size_request (cast(GtkWidget*)filter_entry, 100, 1);
 		gtk_box_append(filter_bar, cast(GtkWidget*)filter_entry);
 		gtk_box_append(filter_bar, cast(GtkWidget*)filter_check);
 		gtk_box_append(filter_bar, cast(GtkWidget*)regex_check);
