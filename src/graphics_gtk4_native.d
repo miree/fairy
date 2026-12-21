@@ -110,8 +110,27 @@ class Gtk4NativeGui : Gui, ElderWindowOwner {
 	}
 	override void close_window(string name) {
 		if (name in main_windows) {
+			// root_node is one Tree shared by every window's own item_view
+			// (see MyItemView.find_ancestors_to_refresh()'s own comment) -
+			// grab a reference to it before this might be the last window,
+			// so it can still be reset below even with main_windows then
+			// empty.
+			auto root_node = main_windows[name].item_view.root_node;
 			main_windows[name].close();
 			main_windows.remove(name);
+			// session.close() (ui.d's session_close()) removes every
+			// window before removing every item, so by the time it calls
+			// remove_item() per item, main_windows is already empty and
+			// add_item()/remove_item() (above) have nothing to refresh -
+			// correctly, since there's no view left to update - but that
+			// also means root_node itself is never actually cleared node
+			// by node. Since root_node is the one object every future
+			// session's windows will also share (not a fresh one per
+			// session - see the comment above), explicitly reset it here,
+			// the one place that reliably knows "this session's very last
+			// window is gone", or the next session's windows would start
+			// out showing this session's items still mixed in.
+			if (main_windows.length == 0) root_node.children = null;
 		}
 	}
 	override void redraw_window(string name) {
