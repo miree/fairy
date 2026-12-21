@@ -3952,6 +3952,19 @@ class ElderWindow
 		instance.stop_timers();
 		gtk_window_destroy(instance.window);
 		elder_support.state.winopen = true;
+		// Same reasoning as stop_timers() above, for the other thing
+		// hide_callback() can't be relied on to do here: without this,
+		// `instance` keeps pointing at the now-destroyed window, so the
+		// next open_or_present() call (the "Elder" button, or
+		// session_open()'s own reopen-if-it-was-open check right after
+		// this session's .session file gets written) takes the "already
+		// open, just raise it" branch and calls gtk_window_present() on a
+		// destroyed GtkWindow instead of creating a fresh one - silently
+		// doing nothing, so the button or the automatic reopen appears to
+		// just not work. Setting this to null again later, if
+		// hide_callback() does still fire as part of the destroy, is
+		// harmless.
+		instance = null;
 	}
 
 	// Cancels both periodic polls below - see hide_callback()'s own comment
