@@ -153,16 +153,16 @@ class Gtk4NativeGui : Gui, ElderWindowOwner {
 	override void remove_item(string name) {
 		if (main_windows.length == 0) return;
 		// root_node is one Tree shared by every window's own item_view (see
-		// MyItemView.find_parent_to_refresh()'s own comment) - remove it
-		// and compute which ancestor needs refreshing exactly once here,
+		// MyItemView.find_ancestors_to_refresh()'s own comment) - remove it
+		// and compute which ancestors need refreshing exactly once here,
 		// not inside each window's own removeItem(), which would see the
 		// already-pruned tree left behind by whichever window ran first
 		// and wrongly stop its own walk-up short.
 		auto root_node = main_windows.values[0].item_view.root_node;
 		root_node.remove(name);
-		auto parent_to_refresh = MyItemView.find_parent_to_refresh(root_node, name);
+		auto ancestors_to_refresh = MyItemView.find_ancestors_to_refresh(root_node, name);
 		foreach(window; main_windows) {
-			if (parent_to_refresh !is null) window.item_view.pending_parent_refreshes[parent_to_refresh] = true;
+			foreach(a; ancestors_to_refresh) window.item_view.pending_parent_refreshes[a] = true;
 			window.item_view.removeItem(name);
 		}
 	}
@@ -177,10 +177,10 @@ class Gtk4NativeGui : Gui, ElderWindowOwner {
 		// walk-up must happen once, before growing it, not inside each
 		// window's own addItem().
 		auto root_node = main_windows.values[0].item_view.root_node;
-		auto parent_to_refresh = MyItemView.find_parent_to_refresh(root_node, name);
+		auto ancestors_to_refresh = MyItemView.find_ancestors_to_refresh(root_node, name);
 		root_node.add(name);
 		foreach(window; main_windows) {
-			if (parent_to_refresh !is null) window.item_view.pending_parent_refreshes[parent_to_refresh] = true;
+			foreach(a; ancestors_to_refresh) window.item_view.pending_parent_refreshes[a] = true;
 			window.item_view.addItem(name, null);
 		}
 	}
@@ -1002,29 +1002,53 @@ struct MyItemView {
 	// window redundantly (and, worse, incorrectly - see below)
 	// recomputing it against a tree other windows may have already
 	// mutated. Walks up from the immediate parent until finding an
-	// ancestor that exists in root_node *on the side of the mutation where
-	// it is unaffected* - the caller decides that side by calling this
-	// either before growing the tree (addItem(), so a not-yet-created
+	// ancestor P that exists in root_node *on the side of the mutation
+	// where it is unaffected* - the caller decides that side by calling
+	// this either before growing the tree (addItem(), so a not-yet-created
 	// intermediate folder correctly keeps walking past itself up to
 	// whichever existing ancestor is about to gain a new child) or after
 	// shrinking it (removeItem(), so an already-pruned intermediate folder
 	// - removing the last child of a pure (non-item) folder cascades
 	// Tree.remove_helper() up, pruning that folder too, and the one above
 	// it, and so on - likewise keeps walking past itself up to whichever
-	// ancestor survived). Either way, the first ancestor found is the one
-	// whose own children list actually changed (gained or lost an entry)
-	// and needs refreshing. Returns null if none (a top-level name, since
-	// refresh_string_list()'s own top-level diffing already covers that).
-	static string find_parent_to_refresh(Tree* root_node, string fullname) {
+	// ancestor survived). P is the ancestor whose own children list
+	// actually changed (gained or lost an entry).
+	//
+	// P's own *parent* G gets refreshed too (the walk simply continues one
+	// more step - every node that exists has its own parent already
+	// existing too, by Tree.add_helper()'s own invariant, so G is just
+	// whichever ancestor the walk-up would find next): refreshing P alone
+	// fixes P's displayed *children*, but refresh_node_children(P) only
+	// re-expands P's row, which GTK never rebinds just from that - so it
+	// never re-examines whether P itself should still show an expander.
+	// That's set once, when P's own row was bound, from
+	// node.has_visible_children() at that time (see
+	// signal_list_item_factory_bind()'s own comment) - if P went from
+	// having children to having none (or vice versa) since then, only
+	// rebinding P's row, by refreshing G's children, picks that up; e.g.
+	// removing the last child of an "item" that's also a real item in its
+	// own right (so P itself survives, per Tree.remove_helper()'s own
+	// keep_child_anyway) must still drop P's now-stale expander arrow.
+	//
+	// Returns up to 2 entries, outermost (G, if found) first so a caller
+	// adding both to an order-independent set (e.g. the bool[string]
+	// pending_parent_refreshes below) doesn't need to care which is which.
+	// Empty if fullname is already top-level (no existing ancestor at
+	// all - refresh_string_list()'s own top-level diffing already covers
+	// that) or if P itself is top-level (no G above it to rebind P's own
+	// row - not yet handled, no report of this specific edge case so far).
+	static string[] find_ancestors_to_refresh(Tree* root_node, string fullname) {
 		import std.string : lastIndexOf;
+		string[] found;
 		string remaining = fullname;
-		while (true) {
+		while (found.length < 2) {
 			auto idx = remaining.lastIndexOf('/');
-			if (idx < 0) return null;
+			if (idx < 0) break;
 			remaining = remaining[0..idx];
 			auto node_fullname = "fairy/" ~ remaining;
-			if (root_node.find_node(node_fullname) !is null) return node_fullname;
+			if (root_node.find_node(node_fullname) !is null) found = [node_fullname] ~ found;
 		}
+		return found;
 	}
 	void addItem(string fullname, Item item) {
 		import core.time;
