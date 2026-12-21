@@ -829,11 +829,27 @@ private:
 		import fairy;
 		string name = *(cast(string*)user_data);
 		try {
-			if ((name in Gtk4NativeGui.main_windows) !is null) Gtk4NativeGui.main_windows.remove(name);
+			auto mw = name in Gtk4NativeGui.main_windows;
+			if (mw !is null) {
+				// Unparent the two popovers (item_view.popup and
+				// menu_popover) before this window is dropped from our own
+				// bookkeeping for good. gtk_window_set_hide_on_close() only
+				// ever hides this window - it's never actually destroyed
+				// until the whole GtkApplication shuts down - and
+				// gtk_widget_set_parent() (used for both of these, since a
+				// popover isn't a normal container child) is never
+				// automatically undone by a parent's own destruction.
+				// Left attached, GTK logs "Finalizing GtkColumnView/
+				// GtkButton ..., but it still has children left" for each
+				// one once that eventual shutdown-time teardown runs.
+				gtk_widget_unparent(cast(GtkWidget*)mw.item_view.popup);
+				gtk_widget_unparent(cast(GtkWidget*)mw.menu_popover);
+				Gtk4NativeGui.main_windows.remove(name);
+			}
 			fairy.session.close_window(name);
 		} catch (Exception e) {
 			// nothing
-			// we land here if the close was executed from command line 
+			// we land here if the close was executed from command line
 			// then fairy.sesssion.close_window is executed once called from command line
 			// and again if the window gets a Hide-notification
 		}
