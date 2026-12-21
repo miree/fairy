@@ -605,8 +605,18 @@ struct CanvasPainter {
 
 	void draw_content() {
 		// make sure that visualizers for each itemname are available
-		import std.algorithm;
-		auto removed_visualizer_names = visualizers.byKey.filter!(n=>!canvas.itemnames.canFind(n));
+		import std.algorithm, std.array;
+		// .array here is load-bearing, not just style: removing a key from
+		// an associative array while a lazy range derived from its own
+		// byKey() is still "live" (as this foreach would be with a bare
+		// .filter!, which re-touches the AA's own internal state on every
+		// popFront()) is undefined behavior in D - observed as a
+		// nondeterministic segfault when removing an item that's currently
+		// shown (i.e. present in both canvas.itemnames and visualizers) on
+		// some window. Materializing the names to remove into a concrete
+		// array first decouples the removal loop below from the AA's own
+		// live iteration state.
+		auto removed_visualizer_names = visualizers.byKey.filter!(n=>!canvas.itemnames.canFind(n)).array;
 		foreach(n;removed_visualizer_names) {
 			visualizers.remove(n);
 		}
