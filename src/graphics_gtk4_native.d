@@ -1148,12 +1148,34 @@ struct MyItemView {
 		}
 
 		// apply the expansion state (iterate over all items in the list)
+		apply_remembered_expansion_state();
+	}
+
+	// Re-applies each row's remembered Tree.expanded flag, read fresh from
+	// root_node (not snapshotted) so it reflects whatever the "remember"
+	// loop above (or an earlier window's own refresh_string_list() call,
+	// since node.expanded lives on the shared root_node - see
+	// find_ancestors_to_refresh()'s own comment) last saved. Needed in two
+	// different places: at the end of refresh_string_list() itself (to
+	// restore state across its own top-level splice+rebuild), and again at
+	// the end of refresh_node_children() (below) - collapsing+re-expanding
+	// a row to pick up its own changed children replaces that row's entire
+	// child GtkStringList with a brand new one, so every *sibling* under
+	// the SAME parent (not just the row whose children actually changed)
+	// gets a brand new GtkStringObject-wrapped row too, which GTK always
+	// starts out collapsed - e.g. removing "r/a/b" (the last child of a
+	// real item "r/a", so "r/a" survives but needs its own stale expander
+	// refreshed - see find_ancestors_to_refresh()'s own comment) refreshes
+	// "r"'s children to rebind "r/a"'s row, which, as a side effect, also
+	// silently collapses an unrelated already-expanded sibling "r/a2" -
+	// unless this gets called right after to restore it.
+	void apply_remembered_expansion_state() {
+		import std.conv;
 		for (int i = 0; i < g_list_model_get_n_items(cast(GListModel*)treelistmodel); ++i) {
 			GtkTreeListRow* row = gtk_tree_list_model_get_row(treelistmodel, i);
 			if (gtk_tree_list_row_is_expandable(row)) {
 				auto str_obj  = cast(GtkStringObject*)gtk_tree_list_row_get_item(row);
 				const char* str = gtk_string_object_get_string(cast(GtkStringObject*)str_obj);
-				import std.conv;
 				auto fullname = str.to!string;
 				// find_node() can legitimately return null here: this loop
 				// walks every row GtkTreeListModel currently has, which can
@@ -1260,6 +1282,7 @@ struct MyItemView {
 	// anyway, so there's nothing stale to fix there.
 	void refresh_node_children(string fullname) {
 		import std.conv;
+		bool found = false;
 		for (int i = 0; i < g_list_model_get_n_items(cast(GListModel*)treelistmodel); ++i) {
 			GtkTreeListRow* row = gtk_tree_list_model_get_row(treelistmodel, i);
 			if (!gtk_tree_list_row_is_expandable(row)) continue;
@@ -1269,9 +1292,18 @@ struct MyItemView {
 			if (str.to!string == fullname) {
 				gtk_tree_list_row_set_expanded(row, false);
 				gtk_tree_list_row_set_expanded(row, true);
+				found = true;
 				break;
 			}
 		}
+		// The collapse+re-expand above replaces fullname's entire child
+		// GtkStringList with a brand new one, so every sibling row under
+		// fullname (not just whichever one needed its own children
+		// refreshed) comes back freshly created and, per GTK, starts out
+		// collapsed - see apply_remembered_expansion_state()'s own comment
+		// for why that needs restoring here, right after, rather than
+		// relying on refresh_string_list()'s own already-finished call.
+		if (found) apply_remembered_expansion_state();
 	}
 
 	GtkStringList*       string_list;
