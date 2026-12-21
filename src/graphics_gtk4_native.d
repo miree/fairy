@@ -362,30 +362,48 @@ private:
 		g_action_map_add_action(cast(GActionMap*)window, cast(GAction*)menu_action_window_close);
 
 		// open session
+		// "open session" must close whatever session is currently running
+		// first (session_open() itself refuses otherwise: "running session
+		// must be closed first") - graphics_gtk.d's own open_session does
+		// exactly this, via session_close() followed by session_open(),
+		// delayed slightly (its own comment: "execute the command with a
+		// short delay to make sure the dialog window is closed before the
+		// action is executed") since both functions tear down and rebuild
+		// every window, which shouldn't happen while still inside this
+		// dialog's own "response" signal.
 		menu_action_session_open = g_simple_action_new("open_session", null);
+		static class OpenSessionContext { string pathname; this(string p) { pathname = p; } }
+		extern(C) static gboolean open_session_timeout_callback(gpointer user_data) {
+			auto ctx = cast(OpenSessionContext)user_data;
+			import ui;
+			ui.session_close();
+			ui.session_open(ctx.pathname);
+			return false; // run once
+		}
 		static extern(C) void on_open_response(GtkDialog* dialog, int response) {
-			import std.stdio, std.conv;
-			stderr.writeln("on_open_response");
 			if (response == GTK_RESPONSE_ACCEPT) {
 				auto chooser = cast(GtkFileChooser*)dialog;
 				GFile* file = gtk_file_chooser_get_file(chooser);
+				import std.conv;
 				string pathname = g_file_get_path(file).to!string;
-				writeln("on_open_response: ", pathname);
-				import ui;
-				ui.session_open(pathname);
 				g_object_unref(file);
+				gtk_window_destroy(cast(GtkWindow*)dialog);
+				g_timeout_add(100, &open_session_timeout_callback, cast(gpointer)new OpenSessionContext(pathname));
 			} else {
-				writeln("no accept");
+				gtk_window_destroy(cast(GtkWindow*)dialog);
 			}
-			gtk_window_destroy(cast(GtkWindow*)dialog);
 		}
 		static extern(C) void menu_action_session_open_activate_callback(GSimpleAction* self, GVariant* parameter, gpointer user_data) {
-			//auto window = cast(MainWindow)user_data;
 			GtkFileChooserAction action = GTK_FILE_CHOOSER_ACTION_OPEN;
 			auto window = cast(MainWindow)user_data;
-			GtkWidget* dialog = gtk_file_chooser_dialog_new("Open File", window.window, action,
+			GtkWidget* dialog = gtk_file_chooser_dialog_new("choose session file", window.window, action,
 				                                            "Open", GTK_RESPONSE_ACCEPT,
 				                                            null);
+			auto chooser = cast(GtkFileChooser*)dialog;
+			auto session_filter = cast(GtkFileFilter*)gtk_file_filter_new();
+			gtk_file_filter_add_pattern(session_filter, "*.session");
+			gtk_file_filter_set_name(session_filter, "*.session");
+			gtk_file_chooser_add_filter(chooser, session_filter);
 
 			gtk_window_present(cast(GtkWindow*)dialog);
 			g_signal_connect(dialog, "response", &on_open_response, null);
@@ -3725,8 +3743,29 @@ class ElderWindow
 	{
 		if (instance is null) return;
 		instance.save_geometry();
+		// Stop the timers *before* destroying the window, directly here -
+		// don't just rely on hide_callback() doing it: gtk_window_destroy()
+		// is a direct, forceful widget teardown, not a "close" (the thing
+		// gtk_window_set_hide_on_close() actually intercepts), and it turns
+		// out not to reliably fire the "hide" signal this used to assume
+		// it did, making hide_callback() alone insufficient for exactly
+        // this call path. stop_timers() is idempotent, so hide_callback()
+		// (if it does still run as part of the destroy, or for the
+		// ordinary close-button path) calling it again is harmless.
+		instance.stop_timers();
 		gtk_window_destroy(instance.window);
 		elder_support.state.winopen = true;
+	}
+
+	// Cancels both periodic polls below - see hide_callback()'s own comment
+	// for why this is essential, not just tidy cleanup. Idempotent (safe to
+	// call more than once, e.g. from both save_and_close() and
+	// hide_callback()): g_source_remove() on an already-removed id would
+	// otherwise itself log a critical.
+	void stop_timers()
+	{
+		if (status_timeout_id != 0) { g_source_remove(status_timeout_id); status_timeout_id = 0; }
+		if (rate_timeout_id   != 0) { g_source_remove(rate_timeout_id);   rate_timeout_id   = 0; }
 	}
 
 	GtkWindow*                window;
@@ -3741,6 +3780,12 @@ class ElderWindow
 	GtkButton*                stop_button;
 	GtkLabel*                 status_label;
 	GtkLabel*                 rate_label;
+
+	// IDs of the two periodic g_timeout_add() polls below, so hide_callback()
+	// can cancel them - see its own comment for why this is essential, not
+	// just tidy cleanup.
+	uint status_timeout_id;
+	uint rate_timeout_id;
 
 	// Non-blocking "ask the background elder thread for its current
 	// source/rate" bookkeeping - exactly elder_support's own
@@ -3852,8 +3897,8 @@ class ElderWindow
 
 		refresh_from_status();
 
-		g_timeout_add(1000, &status_timeout_callback, cast(gpointer)this);
-		g_timeout_add(100,  &rate_timeout_callback,   cast(gpointer)this);
+		status_timeout_id = g_timeout_add(1000, &status_timeout_callback, cast(gpointer)this);
+		rate_timeout_id   = g_timeout_add(100,  &rate_timeout_callback,   cast(gpointer)this);
 
 		gtk_window_present(window);
 
@@ -3874,6 +3919,21 @@ class ElderWindow
 
 	extern(C) static void hide_callback(GtkWidget* widget, gpointer user_data)
 	{
+		// Cancel both periodic polls before dropping the instance - without
+		// this, g_timeout_add's own internal reference to `self` is a raw
+		// pointer the D GC knows nothing about, so once nothing else in
+		// D-tracked memory still points to this ElderWindow (right after
+		// the `instance = null` below), the GC is free to reclaim it -
+		// while the two timers keep firing every 1000ms/100ms forever,
+		// calling gtk_label_set_text() etc. on fields of an object that
+		// may already be collected or reused. Observed as exactly this:
+		// a "gtk_label_set_text: assertion 'GTK_IS_LABEL (self)' failed"
+		// critical, or an outright segfault, nondeterministically some
+		// time after closing this window. stop_timers() is idempotent, so
+		// this is harmless even when save_and_close() (the session_close()
+		// path) already called it directly before destroying the window.
+		auto self = cast(ElderWindow)user_data;
+		self.stop_timers();
 		elder_support.state.winopen = false;
 		ElderWindow.instance = null;
 	}
