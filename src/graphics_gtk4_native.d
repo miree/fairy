@@ -1657,8 +1657,8 @@ struct MyItemView {
 						auto source = cast(Hist2ProjectionSource)session.items[fullname].item;
 						if (source !is null) {
 						//writeln("found selected projection source: ", fullname);
-							auto gatename = fullname ~ "_"~xy~"_gate";
-							auto projname = fullname ~ "_"~xy~"_projection";
+							auto gatename = fullname ~ "/"~xy~"_gate";
+							auto projname = fullname ~ "/"~xy~"_projection";
 							int dim = (xy=='x')?1:0;
 							auto left  = main_window.canvas.transform[dim].min; 
 							auto right = main_window.canvas.transform[dim].max;
@@ -1677,7 +1677,7 @@ struct MyItemView {
 								"hist2projector "~projname~" "~fullname~" "~gatename~"\n"~
 								"win       "~windowname~"\n"~
 								"show      "~projname~" "~windowname~"\n"~
-								"winpoll   "~windowname~"\n"~
+								"winfastpoll   "~windowname~"\n"~
 								"autoscale "~windowname~" y"~"\n"~
 								"winfit    "~windowname~"\n"~
 								"colorbar  "~windowname~"\n"~
@@ -2476,8 +2476,8 @@ struct MyItemView {
 			auto source = cast(Hist2ProjectionSource)session.items[fullname].item;
 			if (source is null || !source.projection_data_ready()) continue;
 
-			auto peak_gatename = fullname ~ "_"~xy~"_peak_gate";
-			auto projname      = fullname ~ "_"~xy~"_projection_bg";
+			auto peak_gatename = fullname ~ "/"~xy~"_peak_gate";
+			auto projname      = fullname ~ "/"~xy~"_projection_bg";
 			int dim = (xy=='x')?1:0;
 			auto left  = main_window.canvas.transform[dim].min;
 			auto right = main_window.canvas.transform[dim].max;
@@ -2501,12 +2501,12 @@ struct MyItemView {
 			string[] bg_gatenames;
 			string command = "gate1d "~peak_gatename~" "~left.to!string~" "~right.to!string~" "~gate_direction~" false\n";
 			if (n_backgrounds == 1) {
-				auto bgname = fullname ~ "_"~xy~"_bg_gate";
+				auto bgname = fullname ~ "/"~xy~"_bg_gate";
 				command ~= "gate1d "~bgname~" "~(right+gap).to!string~" "~(right+gap+width).to!string~" "~gate_direction~" true\n";
 				bg_gatenames = [bgname];
 			} else {
-				auto bgname1 = fullname ~ "_"~xy~"_bg_gate1";
-				auto bgname2 = fullname ~ "_"~xy~"_bg_gate2";
+				auto bgname1 = fullname ~ "/"~xy~"_bg_gate1";
+				auto bgname2 = fullname ~ "/"~xy~"_bg_gate2";
 				command ~= "gate1d "~bgname1~" "~(left-gap-width).to!string~" "~(left-gap).to!string~" "~gate_direction~" true\n";
 				command ~= "gate1d "~bgname2~" "~(right+gap).to!string~" "~(right+gap+width).to!string~" "~gate_direction~" true\n";
 				bg_gatenames = [bgname1, bgname2];
@@ -2516,7 +2516,7 @@ struct MyItemView {
 				"hist2projector_bg "~projname~" "~fullname~" "~peak_gatename~" "~bg_array~"\n"~
 				"win       "~windowname~"\n"~
 				"show      "~projname~" "~windowname~"\n"~
-				"winpoll   "~windowname~"\n"~
+				"winfastpoll   "~windowname~"\n"~
 				"autoscale "~windowname~" y"~"\n"~
 				"winfit    "~windowname~"\n"~
 				"colorbar  "~windowname~"\n"~
