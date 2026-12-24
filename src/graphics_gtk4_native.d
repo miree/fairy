@@ -106,12 +106,12 @@ class Gtk4NativeGui : Gui, ElderWindowOwner {
 	}
 	override void add_window(string name, ref CanvasProperties canvas) {
 		main_windows[name] = new MainWindow(name, &canvas, application);
-		main_windows[name].item_view.refresh_string_list();
+		main_windows[name].item_view.recompute_filter_visibility();
 	}
 	override void close_window(string name) {
 		if (name in main_windows) {
 			// root_node is one Tree shared by every window's own item_view
-			// (see MyItemView.find_ancestors_to_refresh()'s own comment) -
+			// (see root_node's own comment) -
 			// grab a reference to it before this might be the last window,
 			// so it can still be reset below even with main_windows then
 			// empty.
@@ -172,18 +172,9 @@ class Gtk4NativeGui : Gui, ElderWindowOwner {
 	override void remove_item(string name) {
 		if (main_windows.length == 0) return;
 		// root_node is one Tree shared by every window's own item_view (see
-		// MyItemView.find_ancestors_to_refresh()'s own comment) - remove it
-		// and compute which ancestors need refreshing exactly once here,
-		// not inside each window's own removeItem(), which would see the
-		// already-pruned tree left behind by whichever window ran first
-		// and wrongly stop its own walk-up short.
-		auto root_node = main_windows.values[0].item_view.root_node;
-		root_node.remove(name);
-		auto ancestors_to_refresh = MyItemView.find_ancestors_to_refresh(root_node, name);
-		foreach(window; main_windows) {
-			foreach(a; ancestors_to_refresh) window.item_view.pending_parent_refreshes[a] = true;
-			window.item_view.removeItem(name);
-		}
+		// root_node's own comment), so it is changed only once.
+		main_windows.values[0].item_view.root_node.remove(name);
+		foreach(window; main_windows) window.item_view.removeItem(name);
 	}
 	override void reset_item(string name) {
 		foreach(window; main_windows) {
@@ -192,16 +183,8 @@ class Gtk4NativeGui : Gui, ElderWindowOwner {
 	}
 	override void add_item(string name) {
 		if (main_windows.length == 0) return;
-		// See remove_item()'s own comment: root_node is shared, so the
-		// walk-up must happen once, before growing it, not inside each
-		// window's own addItem().
-		auto root_node = main_windows.values[0].item_view.root_node;
-		auto ancestors_to_refresh = MyItemView.find_ancestors_to_refresh(root_node, name);
-		root_node.add(name);
-		foreach(window; main_windows) {
-			foreach(a; ancestors_to_refresh) window.item_view.pending_parent_refreshes[a] = true;
-			window.item_view.addItem(name, null);
-		}
+		main_windows.values[0].item_view.root_node.add(name); // shared, see remove_item()
+		foreach(window; main_windows) window.item_view.addItem(name, null);
 	}
 	override void update_from_canvas(string name) {
 		if (name in main_windows) {
@@ -909,12 +892,7 @@ struct MyItemView {
 	{
 		string fullname;
 		bool expanded;
-		bool filtered_out; // set by recompute_filter_visibility(); hides this node from the string_list it feeds
 		Tree[string] children;
-		bool has_visible_children() {
-			foreach (ref child; children) if (!child.filtered_out) return true;
-			return false;
-		}
 		Tree* find_node(string fullname) {
 			Tree* find_helper(Tree* node, string[] parts) {
 				//import std.stdio;
@@ -986,7 +964,30 @@ struct MyItemView {
 			remove_helper(fullname.split('/'));
 		}
 	}
+	// This is actually one shared Tree, reused by every window's own
+	// MyItemView: a field initializer with a runtime new expression is only
+	// evaluated once, not freshly per construction. Anything that differs
+	// between windows (such as what their filter hides) must not be stored
+	// in it.
 	auto root_node = new Tree("fairy");
+	// fullnames of all nodes hidden by this window's filter bar, see
+	// recompute_filter_visibility()
+	bool[string] hidden_nodes;
+
+	bool has_visible_children(Tree* node) {
+		foreach (ref child; node.children) if (child.fullname !in hidden_nodes) return true;
+		return false;
+	}
+	// what the list of node's children should look like in this window
+	string[] visible_children(Tree* node) {
+		import std.array, std.algorithm;
+		string[] result;
+		foreach (child_name; node.children.byKey.array.sort) {
+			auto fullname = node.children[child_name].fullname;
+			if (fullname !in hidden_nodes) result ~= fullname;
+		}
+		return result;
+	}
 
 	import fairy, item;
 	import std.datetime, std.datetime.stopwatch;
@@ -998,76 +999,6 @@ struct MyItemView {
 		main_window.item_view.time_since_last_refresh_string_list.reset();
 		main_window.item_view.refresh_string_list_is_sceduled = false;
 		return false; // execute only once
-	}
-	// Nodes whose own children changed since the last refresh and that
-	// therefore need their GtkTreeListModel row re-expanded (if currently
-	// expanded) to pick up the change - see refresh_node_children()'s own
-	// comment for why a plain refresh_string_list() alone isn't enough for
-	// this. Accumulated here instead of acted on immediately so the
-	// debounced addItem() path (multiple additions coalesced into one
-	// eventual refresh) still gets every affected parent refreshed, not
-	// just whichever happened to trigger the actual refresh call.
-	bool[string] pending_parent_refreshes;
-	// root_node is actually one shared Tree, reused by every window's own
-	// MyItemView (MyItemView(main_window)'s positional struct-literal
-	// construction leaves every field but main_window at its default
-	// value, and - unlike a manifest constant - a field initializer with a
-	// runtime new expression like root_node's is only ever evaluated once
-	// to produce that default, not freshly per construction). This walk-up
-	// must therefore be done exactly ONCE per add/remove event, against
-	// that one shared tree, by whichever window handles the event first -
-	// Gtk4NativeGui.add_item()/remove_item() do this before looping over
-	// every window's own addItem()/removeItem() call, instead of each
-	// window redundantly (and, worse, incorrectly - see below)
-	// recomputing it against a tree other windows may have already
-	// mutated. Walks up from the immediate parent until finding an
-	// ancestor P that exists in root_node *on the side of the mutation
-	// where it is unaffected* - the caller decides that side by calling
-	// this either before growing the tree (addItem(), so a not-yet-created
-	// intermediate folder correctly keeps walking past itself up to
-	// whichever existing ancestor is about to gain a new child) or after
-	// shrinking it (removeItem(), so an already-pruned intermediate folder
-	// - removing the last child of a pure (non-item) folder cascades
-	// Tree.remove_helper() up, pruning that folder too, and the one above
-	// it, and so on - likewise keeps walking past itself up to whichever
-	// ancestor survived). P is the ancestor whose own children list
-	// actually changed (gained or lost an entry).
-	//
-	// P's own *parent* G gets refreshed too (the walk simply continues one
-	// more step - every node that exists has its own parent already
-	// existing too, by Tree.add_helper()'s own invariant, so G is just
-	// whichever ancestor the walk-up would find next): refreshing P alone
-	// fixes P's displayed *children*, but refresh_node_children(P) only
-	// re-expands P's row, which GTK never rebinds just from that - so it
-	// never re-examines whether P itself should still show an expander.
-	// That's set once, when P's own row was bound, from
-	// node.has_visible_children() at that time (see
-	// signal_list_item_factory_bind()'s own comment) - if P went from
-	// having children to having none (or vice versa) since then, only
-	// rebinding P's row, by refreshing G's children, picks that up; e.g.
-	// removing the last child of an "item" that's also a real item in its
-	// own right (so P itself survives, per Tree.remove_helper()'s own
-	// keep_child_anyway) must still drop P's now-stale expander arrow.
-	//
-	// Returns up to 2 entries, outermost (G, if found) first so a caller
-	// adding both to an order-independent set (e.g. the bool[string]
-	// pending_parent_refreshes below) doesn't need to care which is which.
-	// Empty if fullname is already top-level (no existing ancestor at
-	// all - refresh_string_list()'s own top-level diffing already covers
-	// that) or if P itself is top-level (no G above it to rebind P's own
-	// row - not yet handled, no report of this specific edge case so far).
-	static string[] find_ancestors_to_refresh(Tree* root_node, string fullname) {
-		import std.string : lastIndexOf;
-		string[] found;
-		string remaining = fullname;
-		while (found.length < 2) {
-			auto idx = remaining.lastIndexOf('/');
-			if (idx < 0) break;
-			remaining = remaining[0..idx];
-			auto node_fullname = "fairy/" ~ remaining;
-			if (root_node.find_node(node_fullname) !is null) found = [node_fullname] ~ found;
-		}
-		return found;
 	}
 	void addItem(string fullname, Item item) {
 		import core.time;
@@ -1131,99 +1062,83 @@ struct MyItemView {
 		}
 
 
-		// Compute the desired top-level list (sorted, skipping anything
-		// recompute_filter_visibility() decided isn't visible) and compare
-		// it against what's already in string_list before touching
-		// anything. Clearing and re-appending unconditionally would tear
-		// down and recreate every top-level row's own widget (each
-		// gtk_string_list_append() makes a brand new GtkStringObject, so
-		// GtkTreeListModel treats even an unchanged name as a new row,
-		// re-running signal_list_item_factory_bind() for it) - visible as
-		// every top-level row's checkbox flickering, even ones this
-		// particular change had nothing to do with (e.g. toggling a
-		// nested item's "shown" checkbox calls this via
-		// tree_view_checkbutton_toggle(), which has no reason to touch any
-		// *unrelated* top-level row at all).
-		import std.conv;
-		string[] desired;
-		foreach (child_name; root_node.children.byKey.array.sort) {
-			if (root_node.children[child_name].filtered_out) continue;
-			desired ~= root_node.children[child_name].fullname;
-		}
-		bool unchanged = (g_list_model_get_n_items(cast(GListModel*)string_list) == desired.length);
-		if (unchanged) {
-			foreach (i, name; desired) {
-				auto str_obj = cast(GtkStringObject*)g_list_model_get_item(cast(GListModel*)string_list, cast(uint)i);
-				bool matches = gtk_string_object_get_string(str_obj).to!string == name;
-				g_object_unref(str_obj);
-				if (!matches) { unchanged = false; break; }
-			}
-		}
-		if (!unchanged) {
-			gtk_string_list_splice(string_list,
-				                   0, g_list_model_get_n_items(cast(GListModel*)string_list),
-				                   null);
-			foreach (name; desired) gtk_string_list_append(string_list, name.toStringz);
-		}
-
-		// apply the expansion state (iterate over all items in the list)
-		apply_remembered_expansion_state();
-	}
-
-	// Re-applies each row's remembered Tree.expanded flag, read fresh from
-	// root_node (not snapshotted) so it reflects whatever the "remember"
-	// loop above (or an earlier window's own refresh_string_list() call,
-	// since node.expanded lives on the shared root_node - see
-	// find_ancestors_to_refresh()'s own comment) last saved. Needed in two
-	// different places: at the end of refresh_string_list() itself (to
-	// restore state across its own top-level splice+rebuild), and again at
-	// the end of refresh_node_children() (below) - collapsing+re-expanding
-	// a row to pick up its own changed children replaces that row's entire
-	// child GtkStringList with a brand new one, so every *sibling* under
-	// the SAME parent (not just the row whose children actually changed)
-	// gets a brand new GtkStringObject-wrapped row too, which GTK always
-	// starts out collapsed - e.g. removing "r/a/b" (the last child of a
-	// real item "r/a", so "r/a" survives but needs its own stale expander
-	// refreshed - see find_ancestors_to_refresh()'s own comment) refreshes
-	// "r"'s children to rebind "r/a"'s row, which, as a side effect, also
-	// silently collapses an unrelated already-expanded sibling "r/a2" -
-	// unless this gets called right after to restore it.
-	void apply_remembered_expansion_state() {
-		import std.conv;
-		for (int i = 0; i < g_list_model_get_n_items(cast(GListModel*)treelistmodel); ++i) {
+		// Bring the top-level list and the child list of every expanded row
+		// up to date. This goes from top to bottom, so rows that appear or
+		// get expanded on the way are visited as well. The children of a
+		// collapsed row need no update: treelist_listmodel_create() makes a
+		// new list when it is expanded.
+		sync_string_list(string_list, visible_children(root_node));
+		for (uint i = 0; i < g_list_model_get_n_items(cast(GListModel*)treelistmodel); ++i) {
 			GtkTreeListRow* row = gtk_tree_list_model_get_row(treelistmodel, i);
-			if (gtk_tree_list_row_is_expandable(row)) {
-				auto str_obj  = cast(GtkStringObject*)gtk_tree_list_row_get_item(row);
-				const char* str = gtk_string_object_get_string(cast(GtkStringObject*)str_obj);
-				auto fullname = str.to!string;
-				// find_node() can legitimately return null here: this loop
-				// walks every row GtkTreeListModel currently has, which can
-				// include a now-stale row for a node root_node.remove() just
-				// pruned - the "unchanged" skip above means an unrelated
-				// top-level rebuild no longer incidentally forces every
-				// already-expanded row's own child list to be requeried
-				// fresh, so a removed descendant's stale row can still be
-				// sitting in an *expanded* parent's cached child list for a
-				// moment. Matches the same node-may-be-null handling the
-				// "remember the expansion state" loop above already has.
-				auto node = root_node.find_node(fullname);
-				if (node !is null && node.expanded) {
-					gtk_tree_list_row_set_expanded(row,true);
-				}
-				//writeln("row ", i,  "(", fullname, "): ", gtk_tree_list_row_get_expanded(row));
+			scope(exit) g_object_unref(row);
+			auto str_obj = cast(GtkStringObject*)gtk_tree_list_row_get_item(row);
+			scope(exit) g_object_unref(str_obj);
+			import std.conv;
+			auto node = root_node.find_node(gtk_string_object_get_string(str_obj).to!string);
+			if (node is null) continue;
+			if (gtk_tree_list_row_get_expanded(row)) {
+				sync_string_list(cast(GtkStringList*)gtk_tree_list_row_get_children(row), visible_children(node));
+			} else if (node.expanded) {
+				gtk_tree_list_row_set_expanded(row, true);
 			}
+		}
+		update_bound_rows();
+	}
+
+	// Changes list into desired by removing and inserting only what differs
+	// (both are sorted). The rows of all other entries stay as they are:
+	// expanded, selected, and without flickering.
+	static void sync_string_list(GtkStringList* list, string[] desired) {
+		import std.conv;
+		string[] current;
+		foreach (i; 0 .. g_list_model_get_n_items(cast(GListModel*)list))
+			current ~= gtk_string_list_get_string(list, i).to!string;
+
+		uint position = 0;
+		size_t c = 0, d = 0;
+		while (c < current.length || d < desired.length) {
+			if (c < current.length && d < desired.length && current[c] == desired[d]) {
+				++c; ++d; ++position;
+				continue;
+			}
+			uint n_removals = 0;
+			while (c < current.length && (d == desired.length || current[c] < desired[d])) { ++c; ++n_removals; }
+			const(char)*[] additions;
+			while (d < desired.length && (c == current.length || desired[d] < current[c])) additions ~= desired[d++].toStringz;
+			auto n_additions = cast(uint)additions.length;
+			additions ~= null; // terminates the array
+			gtk_string_list_splice(list, position, n_removals, additions.ptr);
+			position += n_additions;
 		}
 	}
 
-	// Recomputes Tree.filtered_out for every node, which refresh_string_list()
-	// (called at the end here) consults - ported from graphics_gtk.d's own
-	// recompute_filter_visibility(). Bottom-up: an item row is visible if it
-	// passes the active filter criteria itself; a folder row is visible if
-	// any of its descendants is visible, so that a matching item stays
-	// reachable even when the folder containing it doesn't itself match.
+	// Updates expander arrow and checkbox of all rows that currently have a
+	// widget; the others get theirs in signal_list_item_factory_bind().
+	void update_bound_rows() {
+		foreach (list_item, rowdata; treeview_row_data) {
+			auto node = root_node.find_node(rowdata.fullname);
+			gtk_tree_expander_set_hide_expander(rowdata.expander, node is null || !has_visible_children(node));
+			bool do_check = is_checked(rowdata.fullname[6..$]);
+			if (do_check == (gtk_check_button_get_active(rowdata.checkbutton) ? true : false)) continue;
+			g_signal_handler_disconnect(cast(GObject*)rowdata.checkbutton, rowdata.signal_checked);
+			gtk_check_button_set_active(rowdata.checkbutton, do_check);
+			rowdata.signal_checked = g_signal_connect(rowdata.checkbutton, "toggled", &tree_view_checkbutton_toggle, cast(void*)rowdata);
+		}
+	}
+
+	// Recomputes hidden_nodes and updates the tree view accordingly - ported
+	// from graphics_gtk.d's own recompute_filter_visibility(). Bottom-up: an
+	// item row is visible if it passes the active filter criteria itself; a
+	// folder row is visible if any of its descendants is visible, so that a
+	// matching item stays reachable even when the folder containing it
+	// doesn't itself match.
 	// Call this whenever the filter bar changes, or whenever item names or
 	// "shown" (canvas.itemnames) state change.
 	void recompute_filter_visibility() {
+		update_hidden_nodes();
+		refresh_string_list();
+	}
+	void update_hidden_nodes() {
 		import fairy;
 		import std.conv, std.algorithm, std.uni, std.regex;
 		bool filter_active  = gtk_check_button_get_active(filter_check)         ? true : false;
@@ -1271,58 +1186,62 @@ struct MyItemView {
 				bool is_item = child.children.length == 0 || session.items.byKey.canFind(itemname);
 				bool self_visible = is_item && item_passes_filter(itemname);
 				bool visible = self_visible || children_visible;
-				child.filtered_out = !visible;
+				if (!visible) hidden_nodes[child.fullname] = true;
 				if (visible) any_descendant_visible = true;
 			}
 			return any_descendant_visible;
 		}
+		hidden_nodes = null;
 		visit(root_node);
-		refresh_string_list();
-
-		// Refresh any already-expanded row whose own children changed since
-		// the last call (see mark_parent_for_refresh()/refresh_node_children()'s
-		// own comments for why refresh_string_list() alone doesn't do this
-		// for a nested addition/removal that leaves the top-level list
-		// itself unchanged).
-		foreach (fullname, _; pending_parent_refreshes) refresh_node_children(fullname);
-		pending_parent_refreshes.clear();
 	}
 
-	// There is no direct GtkTreeListModel API to invalidate a specific
-	// row's already-created child GtkStringList once handed off to it
-	// (treelist_listmodel_create() is otherwise only ever called again
-	// when a row is freshly (re)created, e.g. by refresh_string_list()'s
-	// own top-level splice+rebuild) - collapsing then re-expanding the row
-	// is the one documented way to make GtkTreeListModel call
-	// treelist_listmodel_create() again for it, picking up whatever
-	// root_node.add()/remove() just changed about its children. A no-op
-	// if the row isn't currently visible+expanded: the next time it does
-	// get expanded, treelist_listmodel_create() reads root_node live
-	// anyway, so there's nothing stale to fix there.
-	void refresh_node_children(string fullname) {
-		import std.conv;
-		bool found = false;
-		for (int i = 0; i < g_list_model_get_n_items(cast(GListModel*)treelistmodel); ++i) {
-			GtkTreeListRow* row = gtk_tree_list_model_get_row(treelistmodel, i);
-			if (!gtk_tree_list_row_is_expandable(row)) continue;
-			if (!gtk_tree_list_row_get_expanded(row)) continue;
-			auto str_obj = cast(GtkStringObject*)gtk_tree_list_row_get_item(row);
-			const char* str = gtk_string_object_get_string(str_obj);
-			if (str.to!string == fullname) {
-				gtk_tree_list_row_set_expanded(row, false);
-				gtk_tree_list_row_set_expanded(row, true);
-				found = true;
-				break;
-			}
+	// The state of a row's checkbox. A row can be BOTH an item and a folder
+	// (e.g. a Hist2 that also has gate/projection items nested under it):
+	// its own shown state is independent of its children's, so reflect only
+	// that, never an aggregate (see graphics_gtk.d's fix_parent_checkboxes()).
+	// A pure folder is checked if everything in it is shown. Items hidden by
+	// the filter don't count, as they aren't affected by the checkbox either.
+	bool is_checked(string itemname) {
+		import std.algorithm;
+		if (session.items.byKey.canFind(itemname)) return main_window.canvas.itemnames.canFind(itemname);
+		bool any_shown = false;
+		foreach (name; session.items.byKey) {
+			if (!name.startsWith(itemname~'/') || "fairy/"~name in hidden_nodes) continue;
+			if (!main_window.canvas.itemnames.canFind(name)) return false;
+			any_shown = true;
 		}
-		// The collapse+re-expand above replaces fullname's entire child
-		// GtkStringList with a brand new one, so every sibling row under
-		// fullname (not just whichever one needed its own children
-		// refreshed) comes back freshly created and, per GTK, starts out
-		// collapsed - see apply_remembered_expansion_state()'s own comment
-		// for why that needs restoring here, right after, rather than
-		// relying on refresh_string_list()'s own already-finished call.
-		if (found) apply_remembered_expansion_state();
+		return any_shown;
+	}
+
+	string[] selected_itemnames() {
+		import std.conv;
+		string[] result;
+		for (uint i = 0; i < g_list_model_get_n_items(cast(GListModel*)treelistmodel); ++i) {
+			if (!gtk_selection_model_is_selected(selection_model, i)) continue;
+			GtkTreeListRow* row = gtk_tree_list_model_get_row(treelistmodel, i);
+			scope(exit) g_object_unref(row);
+			auto str_obj = cast(GtkStringObject*)gtk_tree_list_row_get_item(row);
+			scope(exit) g_object_unref(str_obj);
+			result ~= gtk_string_object_get_string(str_obj).to!string[6..$]; // strip the "fairy/" root prefix
+		}
+		return result;
+	}
+
+	// Shows or hides itemname and everything below it, except for what the
+	// filter bar currently hides from the tree view.
+	void show_recursive(string itemname, bool show) {
+		import ui, std.algorithm, std.array;
+		update_hidden_nodes(); // new items may not have been looked at yet, see addItem()
+		if (hidden_nodes.length == 0) {
+			ui.show(itemname, main_window.name, show?"all":"none");
+			return;
+		}
+		foreach (name; session.items.byKey.array.sort) {
+			if (name != itemname && !name.startsWith(itemname~'/')) continue;
+			if ("fairy/"~name in hidden_nodes) continue;
+			ui.show(name, main_window.name, show?"true":"false", false);
+		}
+		ui.update_window_gui(main_window.name, true);
 	}
 
 	GtkStringList*       string_list;
@@ -1551,31 +1470,11 @@ struct MyItemView {
 		//}
 		static extern(C) void show_all_selected_activate_callback(GSimpleAction* self, GVariant* parameter, gpointer user_data) {
 			MainWindow main_window = cast(MainWindow)user_data;
-			for (int i = 0; i < g_list_model_get_n_items(cast(GListModel*)main_window.item_view.treelistmodel); ++i) {
-				GtkTreeListRow* row = gtk_tree_list_model_get_row(main_window.item_view.treelistmodel, i);
-				if (gtk_selection_model_is_selected(cast(GtkSelectionModel*)main_window.item_view.selection_model, i)) {
-					auto str_obj  = cast(GtkStringObject*)gtk_tree_list_row_get_item(row);
-					const char* str = gtk_string_object_get_string(cast(GtkStringObject*)str_obj);
-					import std.conv;
-					auto fullname = str.to!string;
-					import ui;
-					ui.show(fullname[6..$], main_window.name, "all");
-				}
-			}
+			foreach (itemname; main_window.item_view.selected_itemnames()) main_window.item_view.show_recursive(itemname, true);
 		}
 		static extern(C) void hide_all_selected_activate_callback(GSimpleAction* self, GVariant* parameter, gpointer user_data) {
 			MainWindow main_window = cast(MainWindow)user_data;
-			for (int i = 0; i < g_list_model_get_n_items(cast(GListModel*)main_window.item_view.treelistmodel); ++i) {
-				GtkTreeListRow* row = gtk_tree_list_model_get_row(main_window.item_view.treelistmodel, i);
-				if (gtk_selection_model_is_selected(cast(GtkSelectionModel*)main_window.item_view.selection_model, i)) {
-					auto str_obj  = cast(GtkStringObject*)gtk_tree_list_row_get_item(row);
-					const char* str = gtk_string_object_get_string(cast(GtkStringObject*)str_obj);
-					import std.conv;
-					auto fullname = str.to!string;
-					import ui;
-					ui.show(fullname[6..$], main_window.name, "none");
-				}
-			}
+			foreach (itemname; main_window.item_view.selected_itemnames()) main_window.item_view.show_recursive(itemname, false);
 		}
 		static extern(C) void reset_all_selected_activate_callback(GSimpleAction* self, GVariant* parameter, gpointer user_data) {
 			MainWindow main_window = cast(MainWindow)user_data;
@@ -2297,9 +2196,7 @@ struct MyItemView {
 
 			// Make the new marker immediately visible in the tree, instead of
 			// relying solely on addItem()'s own debounced refresh (up to
-			// 250ms late, or a no-op if this parent row's lazily-created
-			// child list was already built before the marker existed and
-			// never gets touched again on its own) - and expand the parent
+			// 250ms late) - and expand the parent
 			// row so the user isn't left hunting for a newly-appeared,
 			// still-collapsed expander arrow.
 			auto node = main_window.item_view.root_node.find_node("fairy/"~fullname);
@@ -2540,11 +2437,7 @@ struct MyItemView {
 		GtkStringList* string_list = gtk_string_list_new(null); // this implements GListModel
 		auto node = root_node.find_node(str);
 		if (node !is null) {
-			import std.array, std.algorithm;
-			foreach(child_name; (*node).children.byKey.array.sort) {
-				if (node.children[child_name].filtered_out) continue;
-				gtk_string_list_append(string_list, node.children[child_name].fullname.toStringz);
-			}
+			foreach(fullname; main_window.item_view.visible_children(node)) gtk_string_list_append(string_list, fullname.toStringz);
 		}
 		return cast(GListModel*)string_list;
 	}
@@ -2575,50 +2468,22 @@ struct MyItemView {
 	class TreeViewRowData {
 		MainWindow main_window;
 		string fullname;
+		GtkTreeExpander* expander;
 		GtkCheckButton* checkbutton;
 		ulong signal_checked;
-		this(MainWindow window, string itemname, GtkCheckButton* ckbutton) {
+		this(MainWindow window, string itemname, GtkTreeExpander* row_expander, GtkCheckButton* ckbutton) {
 			main_window = window;
 			fullname = itemname;
+			expander = row_expander;
 			checkbutton = ckbutton;
 		}
 	}
 	TreeViewRowData[GtkListItem*] treeview_row_data;
 
 	void sync_with_canvas(CanvasProperties *canvas) {
-		foreach(list_item, ref rowdata; treeview_row_data) {
-			import std.algorithm;
-			string itemname = rowdata.fullname[6..$];
-			bool do_check;
-			if (session.items.byKey.canFind(itemname)) {
-				// A row can be BOTH an item and a folder (e.g. a Hist2 that
-				// also has gate/projection items nested under it) -
-				// graphics_gtk.d's own fix_parent_checkboxes() only ever
-				// aggregates a parent's checkbox from its children when the
-				// parent is NOT itself an item, for exactly this reason:
-				// this row's own shown state is independent of its
-				// children's, so reflect only that, never an aggregate.
-				do_check = main_window.canvas.itemnames.canFind(itemname);
-			} else {
-				string item_name = itemname~'/';
-				// set of all children of fullname in session
-				auto n_in_session = session.items.byKey.filter!(n=>n.startsWith(item_name)).count;
-				// set of all children of fullname in canvas
-				auto n_in_canvas = main_window.canvas.itemnames.filter!(n=>n.startsWith(item_name)).count;
-				do_check = (n_in_canvas > 0 && n_in_canvas == n_in_session);
-			}
-			g_signal_handler_disconnect(cast(GObject*)rowdata.checkbutton, rowdata.signal_checked);
-			gtk_check_button_set_active(rowdata.checkbutton, do_check);
-			rowdata.signal_checked = g_signal_connect(rowdata.checkbutton, "toggled", &tree_view_checkbutton_toggle, cast(void*)rowdata);
-
-
-			//if (canvas.itemnames.canFind(rowdata.fullname[6..$])) {
-			//	gtk_check_button_set_active(rowdata.checkbutton, true);
-			//} else {
-			//	gtk_check_button_set_active(rowdata.checkbutton, false);
-			//}
-		}
-		recompute_filter_visibility(); // the "shown" filter depends on canvas.itemnames, which may have just changed
+		// updates all checkboxes, and the "shown" filter depends on
+		// canvas.itemnames, which may have just changed
+		recompute_filter_visibility();
 	}
 
 	extern(C) static void tree_view_checkbutton_toggle(GtkCheckButton* self, gpointer user_data) {
@@ -2626,7 +2491,7 @@ struct MyItemView {
 		TreeViewRowData data = cast(TreeViewRowData)user_data;
 		auto itemname = data.fullname[6..$];
 		bool checked = gtk_check_button_get_active(self) ? true : false;
-		// Only cascade to descendants ("all"/"none") when this row is a pure
+		// Only cascade to descendants when this row is a pure
 		// folder, same as graphics_gtk.d's own switch_iter()/toggle_item_checkbox()
 		// ("only recurse for non-items") - a row that's itself a real item
 		// (e.g. a Hist2 that also has gate/projection items nested under
@@ -2634,9 +2499,8 @@ struct MyItemView {
 		if (session.items.byKey.canFind(itemname)) {
 			ui.show(itemname, data.main_window.name, checked?"true":"false");
 		} else {
-			ui.show(itemname, data.main_window.name, checked?"all":"none");
+			data.main_window.item_view.show_recursive(itemname, checked);
 		}
-		data.main_window.item_view.recompute_filter_visibility(); // the "shown" filter depends on canvas.itemnames, which may have just changed
 	}
 
 	extern(C) static void signal_list_item_factory_bind(GtkSignalListItemFactory* self, GObject* item, gpointer user_data) 
@@ -2673,33 +2537,12 @@ struct MyItemView {
 		// fullname root_node.remove() has already pruned - same reasoning
 		// as refresh_string_list()'s own handling of stale rows.
 		auto node = root_node.find_node(fullname);
-		gtk_tree_expander_set_hide_expander(cast(GtkTreeExpander*)expander, (node !is null && node.has_visible_children())?false:true);
+		gtk_tree_expander_set_hide_expander(cast(GtkTreeExpander*)expander, node is null || !main_window.item_view.has_visible_children(node));
 
-		import std.algorithm;
-		string itemname = fullname[6..$];
-		bool do_check;
-		if (session.items.byKey.canFind(itemname)) {
-			// A row can be BOTH an item and a folder (e.g. a Hist2 that also
-			// has gate/projection items nested under it) - same reasoning
-			// as sync_with_canvas() below: this row's own shown state is
-			// independent of its children's, so reflect only that, never
-			// an aggregate over children.
-			do_check = main_window.canvas.itemnames.canFind(itemname);
-		} else {
-			string item_name = itemname~'/';
-			// set of all children of fullname in session
-			auto n_in_session = session.items.byKey.filter!(n=>n.startsWith(item_name)).count;
-			// set of all children of fullname in canvas
-			auto n_in_canvas = main_window.canvas.itemnames.filter!(n=>n.startsWith(item_name)).count;
-			do_check = (n_in_canvas > 0 && n_in_canvas == n_in_session);
-		}
-		gtk_check_button_set_active(checkbutton, do_check);
-		//if (main_window.canvas.itemnames.canFind(fullname[6..$])) {
-		//	gtk_check_button_set_active(checkbutton, true);
-		//}
+		gtk_check_button_set_active(checkbutton, main_window.item_view.is_checked(fullname[6..$]));
 
 		// make storage for checkbutton data and remember the signal to be able to disconnect it later
-		main_window.item_view.treeview_row_data[list_item] = new TreeViewRowData(main_window, fullname, checkbutton);
+		main_window.item_view.treeview_row_data[list_item] = new TreeViewRowData(main_window, fullname, cast(GtkTreeExpander*)expander, checkbutton);
 		main_window.item_view.treeview_row_data[list_item].signal_checked = g_signal_connect(checkbutton, "toggled", &tree_view_checkbutton_toggle, cast(void*)main_window.item_view.treeview_row_data[list_item]);
 	}
 
