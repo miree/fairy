@@ -722,6 +722,7 @@ private:
 		gtk_window_set_title(window, name.toStringz);
 		//gtk_window_set_child(window, cast(GtkWidget*)item_view.scrolled_window);
 		gtk_window_set_child(window, cast(GtkWidget*)frame);
+		gtk_widget_add_controller(cast(GtkWidget*)window, cast(GtkEventController*)plot_widget.key_controller);
 		gtk_window_set_titlebar(window, cast(GtkWidget*)header_bar);
 		// Tried this because when deactivating window decoration in the constructor the window raises on mouse click (which is undesired)
 		// The following code was an attempt to restore the behavior with window decorations (but it didn't work) 
@@ -2770,11 +2771,14 @@ struct MyPlotWidget {
 	}
 
 
-	// keyboard shortcut
+	// keyboard shortcuts of the whole window: this gets all keys that the
+	// focused widget (e.g. a text entry) did not use itself. Shortcuts with
+	// Ctrl are handled by gtk_application_set_accels_for_action().
 	extern(C)
-	static void drawing_area_key_pressed_callback(GtkEventControllerKey* self,
-	                                              guint keyval, guint keycode, GdkModifierType state, gpointer user_data) {
+	static gboolean key_pressed_callback(GtkEventControllerKey* self,
+	                                     guint keyval, guint keycode, GdkModifierType state, gpointer user_data) {
 		import ui;
+		if (state & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SUPER_MASK)) return false;
 		string name = *(cast(string*)user_data);
 		switch(keyval) {
 			case '1': .. case '9': gtk_spin_button_set_value(Gtk4NativeGui.main_windows[name].plot_widget.spin_n_columns, keyval-'0'); break;
@@ -2799,8 +2803,9 @@ struct MyPlotWidget {
 			case 't': ui.winshowstats(name, "toggle");                     break;
 			case 'i': ui.windrawfilled(name, "toggle");                    break;
 			case 'g': ui.grid(name, "x", "toggle"); ui.grid(name, "y", "toggle"); break;
-			default: {}
+			default: return false;
 		}
+		return true;
 	}
 
 
@@ -3159,9 +3164,9 @@ struct MyPlotWidget {
 		g_signal_connect(scroll_controller, "scroll", &drawing_area_scroll_callback, cast(void*)cairo_backend);
 		gtk_widget_add_controller(cast(GtkWidget*)drawing_area, cast(GtkEventController*)scroll_controller);
 
+		// MainWindow attaches this one to the window, see key_pressed_callback()
 		key_controller = cast(GtkEventControllerKey*)gtk_event_controller_key_new();
-		g_signal_connect(key_controller, "key-pressed", &drawing_area_key_pressed_callback, cast(void*)&window_name);
-		gtk_widget_add_controller(cast(GtkWidget*)drawing_area, cast(GtkEventController*)key_controller);
+		g_signal_connect(key_controller, "key-pressed", &key_pressed_callback, cast(void*)&window_name);
 
 
 
