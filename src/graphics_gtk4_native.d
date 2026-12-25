@@ -712,6 +712,11 @@ private:
 		gtk_paned_set_end_child(paned, cast(GtkWidget*)plot_widget.main_box);
 		gtk_paned_set_resize_end_child(paned, true);
 		gtk_paned_set_shrink_end_child(paned, false);
+		// The normal handle is drawn 1px wide, but it takes all mouse clicks
+		// up to 14px into the end child (and some of the start child), before
+		// the widgets there see them. That made most of the area of the "auto"
+		// and "slow" checkboxes unresponsive. The wide handle has no such overlap.
+		gtk_paned_set_wide_handle(paned, true);
 
 
 		gtk_window_set_title(window, name.toStringz);
