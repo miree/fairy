@@ -255,7 +255,7 @@ elder_processor.o: $(ELDER_DIR)/cpp/processor.cpp $(ELDER_DIR)/cpp/processor.hpp
 	g++ -std=c++17 -fPIC -Wall -c $(ELDER_DIR)/cpp/processor.cpp -o elder_processor.o
 
 elder-plugins:
-	$(MAKE) -C $(ELDER_DIR) plugins/example/libelderexample.so plugins/mbs/libeldermbs.so plugins/example_d/libelderexample_d.so plugins/std/libelderstd.so
+	$(MAKE) -C $(ELDER_DIR) -f Makefile.dev plugins/example/libelderexample.so plugins/mbs/libeldermbs.so plugins/example_d/libelderexample_d.so plugins/std/libelderstd.so
 
 # gtk4_import.c is compiled with the real C compiler, never with $(DC) --
 # see the comment at the top of this file.
