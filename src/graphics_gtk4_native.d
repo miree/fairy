@@ -1347,6 +1347,13 @@ struct MyItemView {
 		// treatment here, to actually get back to something GTK3-sized
 		// rather than just shrinking the row around unchanged, still-tall
 		// content.
+		//
+		// The expander arrow is 16px wide, but the "indent" node that
+		// GtkTreeExpander puts in its place on rows without an arrow (and
+		// once per nesting level on all rows) is only 8px in the default
+		// theme. Both need the same width, otherwise the checkboxes of
+		// items and folders on the same level are not aligned. It also
+		// brings the indentation per level close to that of GTK3.
 		gtk_widget_add_css_class(cast(GtkWidget*)col_view, "fairy-item-view");
 		{
 			GtkCssProvider* provider = gtk_css_provider_new();
@@ -1354,6 +1361,7 @@ struct MyItemView {
 				"columnview.fairy-item-view > listview > row { min-height: 0px; padding-top: 1px; padding-bottom: 1px; }"
 				~ "columnview.fairy-item-view cell { padding-top: 0px; padding-bottom: 0px; min-height: 0px; }"
 				~ "columnview.fairy-item-view treeexpander { padding-top: 0px; padding-bottom: 0px; min-height: 0px; }"
+				~ "columnview.fairy-item-view treeexpander > expander, columnview.fairy-item-view treeexpander > indent { min-width: 16px; }"
 				~ "columnview.fairy-item-view label { padding-top: 0px; padding-bottom: 0px; margin-top: 0px; margin-bottom: 0px; }"
 				~ "columnview.fairy-item-view checkbutton { padding-top: 0px; padding-bottom: 0px; margin-top: 0px; margin-bottom: 0px; min-height: 0px; }"
 				~ "columnview.fairy-item-view checkbutton check { padding: 2px; margin: 0px; min-height: 0px; min-width: 0px; }",
